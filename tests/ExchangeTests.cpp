@@ -24,7 +24,9 @@ int main()
     check(ParseKrakenSpotResponse(pairs, spot, tickers, error), "Kraken spot parses metadata and ticker");
     check(tickers.size() == 3 && tickers.at("BTCUSD").lastPrice == "100.12" &&
           tickers.count("BTCUSDT") && tickers.count("DOGEUSD"), "Kraken XBT/XDG normalize without USD-USDT confusion");
-    check(tickers.at("BTCUSD").price24hPcnt.empty(), "Kraken today open is not a rolling 24h change");
+    check(tickers.at("BTCUSD").price24hPcnt.empty() &&
+          std::abs(std::stod(tickers.at("BTCUSD").dailyChangePcnt) - (100.12 - 90) / 90) < 1e-10,
+          "Kraken spot reads today's open without labeling it rolling change");
     const std::string futures = R"({"result":"success","tickers":[
       {"symbol":"PF_XBTUSD","tag":"perpetual","pair":"XBT:USD","last":110.25,"markPrice":110.2,"indexPrice":110,"open24h":100,"suspended":false},
       {"symbol":"PI_XBTUSD","tag":"perpetual","pair":"XBT:USD","last":999,"suspended":false},
@@ -71,9 +73,27 @@ int main()
         check(!ParseBybitResponse({instruments}, bad, L"USDT-FUTURES", tickers, error) && tickers.empty(), "Bybit errors and malformed JSON fail closed");
     check(!ParseKrakenSpotResponse(pairs, R"({"error":["failure"],"result":{}})", tickers, error), "Kraken API error");
     check(IsSupportedMarket(DataSource::Kraken, L"USD-FUTURES") && !IsSupportedMarket(DataSource::Kraken, L"USDT-FUTURES"), "Kraken USD contracts are not mislabeled USDT");
-    check(Supports24HourChange({L"SPOT", L"BTCUSD", 2, DataSource::Kraken}) &&
-          Supports24HourChange({L"USD-FUTURES", L"BTCUSD", 2, DataSource::Kraken}),
-          "Kraken spot WebSocket change_pct and futures change both support rolling change");
+    const auto day = ChangePeriod::Today, rolling = ChangePeriod::Rolling24h;
+    constexpr long long midnight = 864000;
+    const auto stockChart = R"({"error":[],"result":{"AAPLxUSD":[
+      [856800,"98","100","98","99"],[864000,"104","109","103","108"],[860400,"99","103","98","101"]
+    ],"last":864000}})";
+    check(ParseChangeReference(stockChart, DataSource::Kraken, false, day, midnight) == 104 &&
+          ParseChangeReference(stockChart, DataSource::Kraken, false, rolling, midnight) == 101,
+          "stock daily uses UTC open; rolling uses the latest already-ended hourly close");
+    check(ParseChangeReference(stockChart, DataSource::Kraken, false, day, midnight + 86400) == 0 &&
+          ParseChangeReference(stockChart, DataSource::Kraken, false, rolling, midnight - 10800) == 0,
+          "never substitute yesterday's open or a candle ending after the 24h cutoff");
+    check(ParseChangeReference(R"({"candles":[{"time":864000000,"open":"123"}]})",
+                               DataSource::Kraken, true, day, midnight) == 123,
+          "Kraken Futures day-open response uses object candles with milliseconds");
+    check(ParseChangeReference(R"({"retCode":0,"result":{"list":[["864000000","10","14","9","12"]]}})",
+                               DataSource::Bybit, false, day, midnight) == 10 &&
+          ParseChangeReference(R"({"code":"00000","data":[["864000000","12","14","9","13"]]})",
+                               DataSource::Bitget, false, day, midnight) == 12 &&
+          ParseChangeReference(R"([[864000000,"30","40","28","35"]])",
+                               DataSource::Binance, false, day, midnight) == 30,
+          "use candle open rather than close across daily history providers");
     check(FormatInstrumentSymbol({L"SPOT", L"BTCUSD", 2, DataSource::Kraken}) == L"BTC/USD",
           "USD spot display keeps currency separator");
     check(DataSourceFromKey(L"bybit") == DataSource::Bybit && DataSourceFromKey(L"kraken") == DataSource::Kraken, "new source keys");

@@ -71,6 +71,8 @@ bool ParseKrakenSpotResponse(const std::string& pairsJson, const std::string& ti
             if (found == results.object.end()) found = results.object.find(info.Text("altname"));
             if (symbol.empty() || found == results.object.end()) continue;
             Ticker ticker; ticker.symbol = symbol; ticker.lastPrice = First(found->second.Get("c"));
+            ticker.exchangeSymbol = key;
+            ticker.dailyChangePcnt = Fraction(ticker.lastPrice, found->second.Text("o"));
             if (!ticker.lastPrice.empty()) tickers[symbol] = std::move(ticker);
         }
     });
@@ -91,6 +93,7 @@ bool ParseKrakenFuturesResponse(const std::string& json,
             const std::string symbol = Pair(item.Text("pair"), ':');
             if (symbol.size() <= 3 || symbol.substr(symbol.size() - 3) != "USD") continue;
             Ticker ticker; ticker.symbol = symbol;
+            ticker.exchangeSymbol = raw;
             ticker.lastPrice = item.Text("last"); ticker.markPrice = item.Text("markPrice"); ticker.indexPrice = item.Text("indexPrice");
             ticker.price24hPcnt = Fraction(ticker.lastPrice, item.Text("open24h"));
             ticker.timestamp = item.Text("lastTime");
@@ -123,14 +126,64 @@ bool ParseBybitResponse(const std::vector<std::string>& instruments, const std::
         if (root.Get("result").Text("category") != apiCategory) throw std::runtime_error("Bybit ticker category mismatch");
         for (const auto& item : BybitList(root).array)
         {
-            const auto found = symbols.find(item.Text("symbol"));
+            const auto raw = item.Text("symbol");
+            const auto found = symbols.find(raw);
             if (found == symbols.end() || found->second.empty()) continue;
             Ticker ticker; ticker.symbol = found->second;
+            ticker.exchangeSymbol = raw;
             ticker.lastPrice = item.Text("lastPrice"); ticker.markPrice = item.Text("markPrice"); ticker.indexPrice = item.Text("indexPrice");
             ticker.price24hPcnt = item.Text("price24hPcnt");
             tickers[ticker.symbol] = std::move(ticker);
         }
     });
+}
+
+double ParseChangeReference(const std::string& body, DataSource source, bool krakenFutures,
+                            ChangePeriod period, long long targetSeconds)
+{
+    try
+    {
+        const auto root = Parser(body).Parse();
+        const bool rolling = period == ChangePeriod::Rolling24h;
+        const bool krakenSpot = source == DataSource::Kraken && !krakenFutures;
+        const Value* candles = &root;
+        if (krakenFutures)
+            candles = &root.Get("candles");
+        else if (krakenSpot)
+        {
+            KrakenOk(root);
+            for (const auto& [key, value] : root.Get("result").object)
+                if (key != "last" && value.kind == '[') { candles = &value; break; }
+        }
+        else if (source == DataSource::Bybit)
+            candles = &BybitList(root);
+        else if (source == DataSource::Bitget && root.Text("code") == "00000")
+            candles = &root.Get("data");
+
+        long long newest = 0;
+        double reference = 0;
+        for (const auto& candle : candles->array)
+        {
+            if (!krakenFutures && candle.array.size() < 5) continue;
+            const auto timestamp = krakenFutures ? candle.Text("time") : candle.array[0].Text();
+            char* end = nullptr;
+            const auto time = std::strtoll(timestamp.c_str(), &end, 10);
+            if (*end || time <= 0) continue;
+            // Kraken spot timestamps are seconds; other venues return milliseconds.
+            const auto start = krakenSpot ? time : time / 1000;
+            if (rolling ? (start > targetSeconds - 3600 || start < targetSeconds - 7 * 86400 ||
+                           start <= newest) : (start != targetSeconds))
+                continue;
+            const auto text = krakenFutures ? candle.Text("open") : candle.array[rolling ? 4 : 1].Text();
+            const double price = std::strtod(text.c_str(), &end);
+            if (*end || !std::isfinite(price) || price <= 0) continue;
+            if (!rolling) return price;
+            newest = start;
+            reference = price;
+        }
+        return reference;
+    }
+    catch (const std::runtime_error&) { return 0; }
 }
 
 bool BybitNextCursor(const std::string& json, std::string& cursor, std::string& error)

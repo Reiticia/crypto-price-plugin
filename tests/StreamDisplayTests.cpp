@@ -79,6 +79,45 @@ struct CryptoPricePluginTestAccess
         plugin.hasPending_ = true;
         plugin.DataRequired();
         check(value(0) == L"410.00", "stale pending result is discarded");
+        Settings changes;
+        changes.instruments = {{L"US-STOCK", L"AAPL", 2, DataSource::Kraken},
+                               {L"SPOT", L"BTCUSD", 2, DataSource::Kraken}};
+        plugin.ApplySettings(changes);
+        Ticker ticker;
+        ticker.lastPrice = "100";
+        ticker.price24hPcnt = "0.12";
+        ticker.dailyChangePcnt = "-0.03";
+        plugin.UpdateItem(0, {changes.instruments[0], true, ticker, {}}, changes);
+        plugin.UpdateItem(1, {changes.instruments[1], true, ticker, {}}, changes);
+        plugin.RebuildAggregate();
+        plugin.RebuildTooltip(2);
+        check(value(0) == L"100.00 +12.00%" && value(1) == L"100.00 +12.00%",
+              "rolling change applies to stocks and crypto");
+        check(std::wstring(plugin.GetItem(1)->GetItemValueSampleText()).find(L'%') != std::wstring::npos &&
+              std::wstring(plugin.GetItem(0)->GetItemValueSampleText()).find(L'%') != std::wstring::npos,
+              "stock and aggregate reserve change width");
+        check(std::wstring(plugin.GetTooltipInfo()).find(L"滚动 24 小时") != std::wstring::npos,
+              "tooltip identifies rolling period");
+        changes.changePeriod = ChangePeriod::Today;
+        plugin.ApplySettings(changes);
+        plugin.UpdateItem(0, {changes.instruments[0], true, ticker, {}}, changes);
+        plugin.RebuildTooltip(2);
+        check(value(0) == L"100.00 -3.00%" &&
+              std::wstring(plugin.GetTooltipInfo()).find(L"今日涨跌（UTC）") != std::wstring::npos,
+              "today displays only daily change with UTC tooltip");
+        ticker.dailyChangePcnt.clear();
+        plugin.UpdateItem(0, {changes.instruments[0], true, ticker, {}}, changes);
+        check(value(0) == L"100.00 --", "missing today does not fall back to rolling");
+        changes.changePeriod = ChangePeriod::Rolling24h;
+        ticker.price24hPcnt.clear();
+        ticker.dailyChangePcnt = "0.03";
+        plugin.UpdateItem(0, {changes.instruments[0], true, ticker, {}}, changes);
+        check(value(0) == L"100.00 --", "missing rolling does not fall back to today");
+        changes.showChange = false;
+        plugin.ApplySettings(changes);
+        plugin.UpdateItem(0, {changes.instruments[0], true, ticker, {}}, changes);
+        check(value(0) == L"100.00" && std::wstring(plugin.GetItem(1)->GetItemValueSampleText()).find(L'%') == std::wstring::npos,
+              "hide switch removes change and reserved width");
         return failures ? 1 : 0;
     }
 };

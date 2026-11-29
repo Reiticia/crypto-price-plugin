@@ -49,6 +49,7 @@ private:
     HWND refresh_{};
     HWND precision_{};
     HWND showChange_{};
+    HWND changePeriod_{};
     HWND status_{};
     bool accepted_{};
     std::future<std::wstring> validation_;

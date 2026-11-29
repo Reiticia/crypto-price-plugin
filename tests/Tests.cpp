@@ -192,6 +192,14 @@ int main()
     const cryptoprice::Settings loaded = config.Load();
     Check(loaded.updateMode == cryptoprice::UpdateMode::WebSocket && loaded.refreshSeconds == 5,
           "default websocket mode and saved HTTP interval");
+    auto daily = loaded;
+    daily.changePeriod = cryptoprice::ChangePeriod::Today;
+    daily.showChange = false;
+    Check(config.Save(daily) && config.Load().changePeriod == cryptoprice::ChangePeriod::Today &&
+          !config.Load().showChange, "save daily mode and hide independently");
+    WritePrivateProfileStringW(L"General", L"ChangePeriod", nullptr, config.Path().c_str());
+    Check(config.Load().changePeriod == cryptoprice::ChangePeriod::Rolling24h && !config.Load().showChange,
+          "legacy config defaults to rolling without overwriting the display switch");
     auto polling = loaded;
     polling.updateMode = cryptoprice::UpdateMode::HttpPolling;
     polling.refreshSeconds = 30;
@@ -303,12 +311,14 @@ int main()
     Check(error.find("40034") != std::string::npos, "report API error code");
 
     const std::string okxResponse = R"({"code":"0","msg":"","data":[
-      {"instId":"BTC-USDT-SWAP","last":"80000.1","open24h":"79000","ts":"1"}
+      {"instId":"BTC-USDT-SWAP","last":"80000.1","open24h":"79000","sodUtc0":"81000","sodUtc8":"77000","ts":"1"}
     ]})";
     Check(cryptoprice::ParseOkxTickerResponse(okxResponse, tickers, error), "parse OKX ticker");
     Check(tickers.count("BTCUSDT") == 1, "normalize OKX swap symbol");
     Check(std::abs(std::stod(tickers["BTCUSDT"].price24hPcnt) -
                    ((80000.1 - 79000.0) / 79000.0)) < 0.000001, "calculate OKX change");
+    Check(std::abs(std::stod(tickers["BTCUSDT"].dailyChangePcnt) -
+                   ((80000.1 - 81000.0) / 81000.0)) < 0.000001, "calculate OKX daily change at UTC+0");
     Check(cryptoprice::OverlayOkxPrices(
         R"({"code":"0","data":[{"instId":"BTC-USDT-SWAP","markPx":"79999.9"}]})",
         "markPx", true, tickers, error), "overlay OKX mark price");
@@ -323,6 +333,10 @@ int main()
         R"([{"symbol":"ETHUSDT","markPrice":"3100.1","indexPrice":"3100.2"}])",
         false, tickers, error), "overlay Binance premium index");
     Check(tickers["ETHUSDT"].indexPrice == "3100.2", "read Binance index price");
+    Check(cryptoprice::ParseBinanceTickerResponse(
+        R"([{"symbol":"BTCUSDT","lastPrice":"105","openPrice":"100"}])", false, tickers, error) &&
+          tickers.at("BTCUSDT").price24hPcnt == "0.050000" && tickers.at("BTCUSDT").dailyChangePcnt.empty(),
+          "Binance mini ticker derives rolling change from its rolling open");
 
     Check(cryptoprice::ParseBinanceTickerResponse(
         R"([{"symbol":"BTCUSD_PERP","lastPrice":"80001","priceChangePercent":"1.2"},
@@ -343,8 +357,10 @@ int main()
     Check(tickers.size() == 3 && tickers.at("AAPL").lastPrice == "352.81" &&
           tickers.at("F").lastPrice == "12.34" && tickers.at("TSLA").lastPrice == "380.11",
           "only canonical xUSD pairs, not SPV aliases, EUR or USDT");
-    Check(tickers.at("AAPL").price24hPcnt.empty() && tickers.at("AAPL").markPrice.empty(),
-          "do not mislabel daily change as rolling 24h change or invent derivative prices");
+    Check(tickers.at("AAPL").price24hPcnt.empty() && tickers.at("AAPL").markPrice.empty() &&
+          std::abs(std::stod(tickers.at("AAPL").dailyChangePcnt) - (352.81 - 353.33) / 353.33) < 0.000001 &&
+          tickers.at("TSLA").dailyChangePcnt.empty(),
+          "compute xStocks daily change from today's open only; no invented fields");
     for (const std::string invalid : {
         R"({"error":["EQuery:Unknown asset pair"],"result":{}})",
         R"({"result":{}})", R"({"error":[],"result":{}})",

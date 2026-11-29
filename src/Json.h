@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Config.h"
+
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -14,7 +16,14 @@ struct Ticker
     std::string indexPrice;
     std::string price24hPcnt;
     std::string timestamp;
+    std::string dailyChangePcnt;
+    std::string exchangeSymbol; // Native identifier for historical candles.
 };
+
+std::string ChangeFromReference(const std::string& last, double reference);
+// targetSeconds is UTC midnight for Today, or the rolling cutoff for 24h.
+double ParseChangeReference(const std::string& body, DataSource source, bool krakenFutures,
+                            ChangePeriod period, long long targetSeconds);
 
 bool ParseTickerResponse(const std::string& json,
                          std::unordered_map<std::string, Ticker>& tickers,

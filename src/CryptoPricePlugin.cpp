@@ -74,10 +74,10 @@ std::wstring SelectPrice(const Ticker& ticker, PriceType type, bool spot, int pr
 
 std::wstring FormatChange(const std::string& raw)
 {
-    if (raw.empty()) return L"";
+    if (raw.empty()) return L" --";
     char* end = nullptr;
     const double percent = std::strtod(raw.c_str(), &end) * 100.0;
-    if (end == raw.c_str()) return L"";
+    if (end == raw.c_str() || *end != '\0' || !std::isfinite(percent)) return L" --";
     std::wostringstream stream;
     stream << (percent >= 0.0 ? L" +" : L" ") << std::fixed << std::setprecision(2)
            << percent << L'%';
@@ -285,7 +285,7 @@ void CryptoPricePlugin::ApplySettings(Settings settings)
             item.label_ = DisplaySymbol(settings_.instruments[index]) + L": ";
             item.value_ = L"--";
             item.sample_ = PriceSample(settings_.instruments[index].precision);
-            if (settings_.showChange && Supports24HourChange(settings_.instruments[index]))
+            if (settings_.showChange)
                 item.sample_ += L" +00.00%";
             item.detail_ = L"等待行情";
         }
@@ -411,11 +411,12 @@ void CryptoPricePlugin::UpdateItem(std::size_t index, const QuoteResult& result,
         item.detail_ = L"WebSocket 已连接，等待所选价格频道快照";
         return;
     }
-    if (settings.showChange && Supports24HourChange(result.instrument))
-        item.value_ += FormatChange(result.ticker.price24hPcnt);
+    if (settings.showChange)
+        item.value_ += FormatChange(settings.changePeriod == ChangePeriod::Today
+            ? result.ticker.dailyChangePcnt : result.ticker.price24hPcnt);
     item.detail_ = L"最新 " + FormatPrice(result.ticker.lastPrice, result.instrument.precision);
     if (result.instrument.category == L"US-STOCK")
-        item.detail_ += L" USD | Kraken xStocks 代币化美股 | 不提供 24 小时涨跌幅";
+        item.detail_ += L" USD | Kraken xStocks 代币化美股";
     if (!IsSpot(result.instrument))
         item.detail_ += L" | 标记 " + FormatPrice(result.ticker.markPrice, result.instrument.precision) +
                         L" | 指数 " + FormatPrice(result.ticker.indexPrice, result.instrument.precision);
@@ -441,7 +442,7 @@ void CryptoPricePlugin::RebuildAggregate()
         aggregate.value_ += DisplaySymbol(settings_.instruments[index]) + L" " + items_[index + 1].value_;
         aggregate.sample_ += DisplaySymbol(settings_.instruments[index]) + L" " +
                              PriceSample(settings_.instruments[index].precision);
-        if (settings_.showChange && Supports24HourChange(settings_.instruments[index]))
+        if (settings_.showChange)
             aggregate.sample_ += L" +00.00%";
     }
 }
@@ -452,6 +453,8 @@ void CryptoPricePlugin::RebuildTooltip(std::size_t itemCount)
     const bool stocks = std::any_of(settings_.instruments.begin(), settings_.instruments.end(),
         [](const Instrument& instrument) { return instrument.category == L"US-STOCK"; });
     if (stocks) title += L"（美股 USD / 代币化 / 仅最新价）";
+    if (settings_.showChange)
+        title += settings_.changePeriod == ChangePeriod::Today ? L" | 今日涨跌（UTC）" : L" | 滚动 24 小时涨跌";
     std::vector<std::wstring> lines;
     if (itemCount == 0) lines.push_back(items_[0].detail_);
     for (std::size_t index = 0; index < itemCount && index < kMaxInstruments; ++index)

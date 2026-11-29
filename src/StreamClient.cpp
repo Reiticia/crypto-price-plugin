@@ -38,6 +38,30 @@ std::runtime_error NetworkError(const char* operation)
 {
     return std::runtime_error(std::string(operation) + ": Windows error " + std::to_string(GetLastError()));
 }
+
+long long UnixSeconds()
+{
+    return std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+long long ReferenceTarget(ChangePeriod period, long long now)
+{
+    return period == ChangePeriod::Today ? now - now % 86400 : now - now % 3600 - 86400;
+}
+
+bool NeedsHistory(DataSource source, const std::wstring& category, const Settings& settings)
+{
+    if (!settings.showChange) return false;
+    const bool krakenSpot = source == DataSource::Kraken && category != L"USD-FUTURES";
+    if (settings.changePeriod == ChangePeriod::Rolling24h) return krakenSpot;
+    return source != DataSource::Okx && !(krakenSpot && settings.updateMode == UpdateMode::HttpPolling);
+}
+
+std::string& ChangeField(Ticker& ticker, ChangePeriod period)
+{
+    return period == ChangePeriod::Today ? ticker.dailyChangePcnt : ticker.price24hPcnt;
+}
 }
 struct StreamClient::Session : std::enable_shared_from_this<Session>
 {
@@ -49,21 +73,106 @@ struct StreamClient::Session : std::enable_shared_from_this<Session>
     std::mutex callbackMutex;
     std::mutex waitMutex;
     std::condition_variable wake;
+    struct History
+    {
+        bool enabled{};
+        Ticker latest; // Raw quote lacking the selected change, never a stale quote.
+        long long target{};
+        double price{};
+        std::chrono::steady_clock::time_point retry{};
+    };
+    ChangePeriod period{};
+    std::vector<History> history;
+    std::condition_variable historyWake;
     bool Stopped() const { return stop.load() || closing->load() || g_processStopping.load(); }
     void Cancel()
     {
         { std::lock_guard<std::mutex> lock(callbackMutex); stop.store(true); }
         wake.notify_all();
+        historyWake.notify_all();
     }
     bool Wait(std::chrono::milliseconds delay)
     {
         std::unique_lock<std::mutex> lock(waitMutex);
         return wake.wait_for(lock, delay, [&] { return Stopped(); });
     }
-    void Publish(const std::vector<StreamQuote>& quotes)
+    void Publish(std::vector<StreamQuote>& quotes)
     {
         std::lock_guard<std::mutex> lock(callbackMutex);
-        if (!Stopped()) callback(generation, quotes);
+        if (Stopped()) return;
+        bool newCandidate = false;
+        const auto target = history.empty() ? 0 : ReferenceTarget(period, UnixSeconds());
+        for (auto& quote : quotes)
+        {
+            if (history.empty() || !history[quote.index].enabled) continue;
+            auto& state = history[quote.index];
+            if (quote.success && !quote.ticker.lastPrice.empty() && !quote.ticker.exchangeSymbol.empty() &&
+                ChangeField(quote.ticker, period).empty())
+            {
+                newCandidate |= state.latest.lastPrice.empty();
+                state.latest = quote.ticker;
+                if (state.target == target && state.price > 0)
+                    ChangeField(quote.ticker, period) = ChangeFromReference(quote.ticker.lastPrice, state.price);
+            }
+            else state.latest.lastPrice.clear();
+        }
+        callback(generation, quotes);
+        if (newCandidate) historyWake.notify_all();
+    }
+
+    void LoadReferences(DataSource source, const std::wstring& category,
+                        const std::vector<std::size_t>& indexes, const ReferenceFetcher& fetch)
+    {
+        using namespace std::chrono;
+        std::unique_lock<std::mutex> lock(callbackMutex);
+        while (!Stopped())
+        {
+            const auto now = UnixSeconds();
+            const auto target = ReferenceTarget(period, now);
+            const auto time = steady_clock::now();
+            auto delay = seconds(period == ChangePeriod::Today ? 86400 - now % 86400 : 3600 - now % 3600);
+            bool attempted = false;
+            for (auto index : indexes)
+            {
+                if (Stopped()) return;
+                auto& state = history[index];
+                if (state.latest.lastPrice.empty()) continue;
+                const auto publishChange = [&] {
+                    std::vector<StreamQuote> updates{{index, true, state.latest, {}}};
+                    ChangeField(updates.front().ticker, period) = ChangeFromReference(state.latest.lastPrice, state.price);
+                    callback(generation, updates);
+                };
+                if (state.target != target)
+                {
+                    state.target = target;
+                    if (state.price > 0)
+                    {
+                        state.price = 0;
+                        publishChange(); // Do not show the old period if the new reference is missing.
+                    }
+                    state.retry = {};
+                }
+                if (state.price > 0) continue;
+                if (state.retry > time)
+                {
+                    delay = (std::min)(delay, ceil<seconds>(state.retry - time));
+                    continue;
+                }
+                const auto symbol = state.latest.exchangeSymbol;
+                lock.unlock();
+                double price = 0;
+                try { price = fetch(source, category, symbol, period, target); }
+                catch (const std::exception&) { /* History is optional; keep the price live. */ }
+                lock.lock();
+                if (Stopped()) return;
+                attempted = true;
+                if (ReferenceTarget(period, UnixSeconds()) != target) break;
+                state.price = price;
+                state.retry = steady_clock::now() + minutes(1);
+                if (!state.latest.lastPrice.empty() && state.price > 0) publishChange();
+            }
+            if (!attempted) historyWake.wait_for(lock, delay);
+        }
     }
     void Status(const std::vector<std::size_t>& indexes, const std::wstring& error)
     {
@@ -259,11 +368,17 @@ struct StreamClient::Session : std::enable_shared_from_this<Session>
     const std::wstring& instrumentsFor(std::size_t index) const { return configured.at(index).symbol; }
 };
 
-StreamClient::StreamClient(Fetcher fetcher) : fetcher_(std::move(fetcher))
+StreamClient::StreamClient(Fetcher fetcher, ReferenceFetcher referenceFetcher)
+    : fetcher_(std::move(fetcher)), referenceFetcher_(std::move(referenceFetcher))
 {
-    if (!fetcher_) fetcher_ = [](DataSource source, const std::wstring& category, PriceType type,
-                               std::unordered_map<std::string, Ticker>& tickers, std::wstring& error) {
+    if (fetcher_) return;
+    fetcher_ = [](DataSource source, const std::wstring& category, PriceType type,
+                  std::unordered_map<std::string, Ticker>& tickers, std::wstring& error) {
         return MarketClient{}.FetchCategory(source, category, type, tickers, error);
+    };
+    if (!referenceFetcher_) referenceFetcher_ = [](DataSource source, const std::wstring& category,
+        const std::string& symbol, ChangePeriod period, long long target) {
+        return MarketClient{}.FetchChangeReference(source, category, symbol, period, target);
     };
 }
 StreamClient::~StreamClient() { Stop(); }
@@ -289,6 +404,16 @@ void StreamClient::Start(const Settings& settings, unsigned long long generation
     std::map<std::pair<DataSource, std::wstring>, std::vector<std::size_t>> groups;
     for (std::size_t i = 0; i < settings.instruments.size(); ++i)
         groups[{InstrumentSource(settings.instruments[i]), settings.instruments[i].category}].push_back(i);
+    if (referenceFetcher_)
+    {
+        for (const auto& [key, indexes] : groups)
+            if (NeedsHistory(key.first, key.second, settings))
+            {
+                if (session->history.empty()) session->history.resize(settings.instruments.size());
+                for (auto index : indexes) session->history[index].enabled = true;
+            }
+        session->period = settings.changePeriod;
+    }
     try
     {
     for (const auto& [key, indexes] : groups)
@@ -302,6 +427,10 @@ void StreamClient::Start(const Settings& settings, unsigned long long generation
                 session->Poll(key.first, key.second, instruments, indexes, type, seconds, fetch);
             else session->Run(key.first, key.second, instruments, indexes);
         }).detach();
+        if (!session->history.empty() && session->history[indexes.front()].enabled)
+            std::thread([session, key, indexes, fetch = referenceFetcher_] {
+                session->LoadReferences(key.first, key.second, indexes, fetch);
+            }).detach();
     }
     }
     catch (...) { session->Cancel(); current_.reset(); throw; }

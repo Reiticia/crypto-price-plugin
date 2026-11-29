@@ -173,7 +173,7 @@ USDⓈ-M 接口同时承载 USDT 和 USDC 合约。币本位只保留 `_PERP` �
 
 Kraken Spot 使用 `/0/public/AssetPairs?aclass_base=currency` 与 `/0/public/Ticker` 联合解析，
 按 `wsname` 规范化 `XBT→BTC`、`XDG→DOGE`，不猜测内部 X/Z 资产前缀。现货 `o` 是当日
-开盘价，因此不生成 24 小时涨跌幅。`USD-FUTURES` 使用 `futures.kraken.com/derivatives/api/v3/tickers`，
+开盘价，用于今日涨跌幅而不用于滚动 24 小时。`USD-FUTURES` 使用 `futures.kraken.com/derivatives/api/v3/tickers`，
 仅接受未暂停的 `PF_` 永续，读取数值型 last/mark/index，按 open24h 计算涨跌。
 
 Bybit 使用 `/v5/market/instruments-info`（分页、游标编码、最多 32 页）与 `/v5/market/tickers`。
@@ -181,12 +181,17 @@ Bybit 使用 `/v5/market/instruments-info`（分页、游标编码、最多 32 �
 BTCPERP 用 baseCoin+quoteCoin 映射为 BTCUSDC。price24hPcnt 本身是比例，不再除以 100。
 `ExchangeJson.cpp` 严格检查 JSON 容器、数字、缺字段及 API 错误，失败时清空部分结果。
 
+今日涨跌幅使用最新成交价与 UTC 零点开盘价计算，优先使用 OKX `sodUtc0` 或 Kraken REST `o`，
+其他行情使用相同交易所和标的的 K 线。Kraken 现货和 xStocks 没有原生滚动涨跌幅时，使用截至滚动
+截止时间的最近一根已结束小时 K 线收盘价。历史引用在后台按行情组独立加载，日开盘按日缓存，
+滚动参考价按小时缓存；失败不影响价格更新，也不使用另一周期的涨跌幅。
+
 ### Kraken xStocks 美股
 
 `GET https://api.kraken.com/0/public/Ticker?asset_class=tokenized_asset` 返回代币化资产。
 仅解析规范的 `xUSD` 交易对，去掉后缀后按股票代码索引；排除 EUR、USDT 和 SPV 内部别名。
-`c[0]` 为最新成交价；不使用标记价、指数价。`o` 是当日开盘价，不是 24 小时前价格，
-因此不填充 `price24hPcnt`，也不为涨跌幅预留显示宽度。HTTP 模式使用 REST 最新价；WebSocket 模式按 `US-STOCK` 建立 v2 订阅，AssetPairs 元数据映射 `AAPLx/USD` 等真实标识。
+`c[0]` 为最新成交价；不使用标记价、指数价。REST 的 `o` 只用于今日涨跌幅；WebSocket 优先读取
+原生 `change_pct` 作为滚动涨跌幅。WebSocket 模式按 `US-STOCK` 建立 v2 订阅，AssetPairs 元数据映射 `AAPLx/USD` 等真实标识。
 xStocks 元数据接受 `online`、`post_only`、`limit_only`、`cancel_only`：交易限制不代表公共行情不可订阅；仍排除 `offline`、未知或缺失状态。加密现货过滤规则不变。
 配置存储原始代码（允许 1–16 位字母），显示时附加 `/USD`，数据源名称显示 Kraken xStocks。
 
@@ -208,6 +213,7 @@ xStocks 元数据接受 `online`、`post_only`、`limit_only`、`cancel_only`：
 UpdateMode=websocket
 RefreshSeconds=5
 ShowChange=1
+ChangePeriod=rolling24h
 PriceType=mark
 Count=2
 

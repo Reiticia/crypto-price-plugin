@@ -26,8 +26,10 @@ public:
     using Callback = std::function<void(unsigned long long, const std::vector<StreamQuote>&)>;
     using Fetcher = std::function<bool(DataSource, const std::wstring&, PriceType,
         std::unordered_map<std::string, Ticker>&, std::wstring&)>;
-    // Optional transport injection for deterministic HTTP polling tests.
-    explicit StreamClient(Fetcher fetcher = {});
+    using ReferenceFetcher = std::function<double(DataSource, const std::wstring&,
+        const std::string&, ChangePeriod, long long)>;
+    // Optional transport injection for deterministic polling tests.
+    explicit StreamClient(Fetcher fetcher = {}, ReferenceFetcher referenceFetcher = {});
     ~StreamClient();
     void Start(const Settings& settings, unsigned long long generation, Callback callback);
     // Signals only; workers own their session state and a DLL reference. Never
@@ -38,6 +40,7 @@ public:
 private:
     struct Session;
     Fetcher fetcher_;
+    ReferenceFetcher referenceFetcher_;
     std::shared_ptr<Session> current_;
     std::shared_ptr<std::atomic<bool>> closing_{std::make_shared<std::atomic<bool>>(false)};
 };

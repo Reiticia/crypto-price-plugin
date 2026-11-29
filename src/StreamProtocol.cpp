@@ -264,6 +264,8 @@ std::vector<std::string> ApplyStreamMessage(const StreamPlan& plan, const std::s
         auto& ticker = cache[found->second]; ticker.symbol = found->second;
         if (snapshot && (plan.source == DataSource::Bybit || plan.source == DataSource::Bitget))
         { ticker = Ticker{}; ticker.symbol = found->second; }
+        if (ticker.exchangeSymbol.empty() && plan.source != DataSource::Okx)
+            ticker.exchangeSymbol = wire;
         if (plan.source == DataSource::Bybit || plan.source == DataSource::Bitget)
         {
             Patch(value, "lastPrice", ticker.lastPrice); Patch(value, "markPrice", ticker.markPrice);
@@ -272,12 +274,10 @@ std::vector<std::string> ApplyStreamMessage(const StreamPlan& plan, const std::s
         else if (plan.source == DataSource::Kraken)
         {
             Patch(value, "last", ticker.lastPrice); Patch(value, "markPrice", ticker.markPrice); Patch(value, "index", ticker.indexPrice);
-            // Kraken ticker change / change_pct are percentages, not fractions.
-            if (plan.category != L"US-STOCK")
-            {
-                const char* field = plan.category == L"USD-FUTURES" ? "change" : "change_pct";
-                if (value.object.count(field)) ticker.price24hPcnt = PercentFraction(value.Text(field));
-            }
+            // Kraken ticker change / change_pct are 24h percentages, including xStocks.
+            const char* field = plan.category == L"USD-FUTURES" ? "change" : "change_pct";
+            if (value.object.count(field) || snapshot)
+                ticker.price24hPcnt = PercentFraction(value.Text(field));
             Patch(value, "timestamp", ticker.timestamp);
             if (value.object.count("suspended") && value.Get("suspended").scalar == "true")
                 throw std::runtime_error("Kraken market suspended");
@@ -290,6 +290,7 @@ std::vector<std::string> ApplyStreamMessage(const StreamPlan& plan, const std::s
             {
                 Patch(value, "last", ticker.lastPrice);
                 if (value.object.count("open24h")) ticker.price24hPcnt = Fraction(ticker.lastPrice, value.Text("open24h"));
+                ticker.dailyChangePcnt = Fraction(ticker.lastPrice, value.Text("sodUtc0"));
             }
         }
         else

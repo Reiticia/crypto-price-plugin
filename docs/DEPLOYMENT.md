@@ -32,7 +32,7 @@ CryptoPrice.dll
 插件只访问公共行情接口，不需要配置 API Key、Secret 或 Passphrase。
 
 美股选择“美股（USD）”，输入 `AAPL`、`TSLA` 等代码。该市场固定使用 Kraken xStocks
-的美元最新价，不使用其他标的的数据源或全局合约价格类型，也不显示 24 小时涨跌幅。行情属于代币化美股，
+的美元最新价，不使用其他标的的数据源或全局合约价格类型，涨跌幅遵循全局所选周期。行情属于代币化美股，
 不是证券交易所原生行情；USD 与 USDT 不混用。
 
 ## 3. 发布构建
@@ -107,6 +107,7 @@ CryptoPrice.ini
 UpdateMode=websocket
 RefreshSeconds=5
 ShowChange=1
+ChangePeriod=rolling24h
 PriceType=mark
 Count=2
 
@@ -126,12 +127,13 @@ Precision=-1
 `DataSource` 与 `Precision` 都是每个标的独立配置：数据源为 `bitget`、`okx`、`binance`、`kraken`、`bybit`，
 美股固定为 `kraken`；小数位数为 -1 自动、0–10 固定。旧版全局 `[General] DataSource`
 在加载时作为缺少独立键的标的默认值，保存成功后自动迁移，无需手改 INI。
+`ChangePeriod` 为 `rolling24h`（默认）或 `today`（UTC 日开盘），`ShowChange` 独立控制显示。
 
 Kraken 加密市场仅支持 `SPOT` 和 `USD-FUTURES`，示例 `BTCUSD`；不支持 USDT/USDC 本位合约。
 Bybit 支持 `SPOT`、`USDT-FUTURES`、`USDC-FUTURES`、`COIN-FUTURES`；USDC 永续
 使用规范化代码 `BTCUSDC`。两家均不要求账户或密钥，接口地区限制／HTTP 403 会原样报错，
-不会自动切换其他交易所。Kraken 现货运行时通过 WebSocket v2 `change_pct` 获得 24 小时涨跌幅；
-HTTP 轮询及 REST 诊断不使用当日开盘价生成 24 小时涨幅，因此 Kraken 现货在 HTTP 模式不显示百分比。
+不会自动切换其他交易所。Kraken 现货与 xStocks 优先使用 WebSocket 的滚动 24 小时涨跌幅；缺少该字段时，
+以 24 小时前最近一根已结束小时 K 线的收盘价为基准，而不是用当日开盘价替代。
 
 ## 7. 部署后验证
 

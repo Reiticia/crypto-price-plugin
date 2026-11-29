@@ -52,11 +52,7 @@ int wmain(int argumentCount, wchar_t** arguments)
             continue;
         }
         if (std::wstring(arguments[index]) == L"--mixed-sources") continue;
-        if (std::wstring(arguments[index]) == L"--stocks")
-        {
-            expectNoChange = true;
-            continue;
-        }
+        if (std::wstring(arguments[index]) == L"--stocks") continue;
         if (std::wstring(arguments[index]) == L"--no-change")
         {
             expectNoChange = true;
@@ -95,7 +91,7 @@ int wmain(int argumentCount, wchar_t** arguments)
             const bool reservesChangeWidth = sample.find(L'%') != std::wstring::npos;
             if (reservesChangeWidth == expectNoChange)
             {
-                std::wcerr << L"24-hour change sample width does not match configuration\n";
+                std::wcerr << L"Change sample width does not match configuration\n";
                 valid = false;
                 break;
             }

@@ -30,6 +30,7 @@ constexpr int kStatus = 1009;
 constexpr int kUpdate = 1010;
 constexpr int kDataSource = 1011;
 constexpr int kPrecision = 1012;
+constexpr int kChangePeriod = 1014;
 constexpr UINT_PTR kValidationTimer = 1;
 
 HWND AddControl(HWND parent, const wchar_t* className, const wchar_t* text,
@@ -278,9 +279,15 @@ void OptionsWindow::CreateControls()
                           WS_BORDER | WS_TABSTOP | ES_NUMBER, 100, 402, 44, 25, kRefresh);
     AddControl(window_, L"STATIC", L"秒（2–300，仅 HTTP 轮询）", 0, 150, 406, 250, 20, -1);
     UpdateModeControls();
-    showChange_ = AddControl(window_, L"BUTTON", L"显示 24 小时涨跌幅",
-                             WS_TABSTOP | BS_AUTOCHECKBOX, 270, 362, 360, 24, kShowChange);
+    showChange_ = AddControl(window_, L"BUTTON", L"显示涨跌幅",
+                             WS_TABSTOP | BS_AUTOCHECKBOX, 270, 362, 150, 24, kShowChange);
     SendMessageW(showChange_, BM_SETCHECK, draft_.showChange ? BST_CHECKED : BST_UNCHECKED, 0);
+    AddControl(window_, L"STATIC", L"涨跌周期", 0, 345, 328, 65, 20, -1);
+    changePeriod_ = AddControl(window_, L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST,
+                               415, 324, 210, 100, kChangePeriod);
+    SendMessageW(changePeriod_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"滚动 24 小时"));
+    SendMessageW(changePeriod_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"今日（UTC）"));
+    SendMessageW(changePeriod_, CB_SETCURSEL, draft_.changePeriod == ChangePeriod::Today ? 1 : 0, 0);
 
     status_ = AddControl(window_, L"STATIC", L"输入如 BTCUSDT；BTC/USDT、BTC-USDT 会自动规范化。",
                          0, 18, 452, 624, 22, kStatus);
@@ -489,6 +496,8 @@ void OptionsWindow::BeginValidation(const Instrument* instrument, int selection,
     const int price = static_cast<int>(SendMessageW(priceType_, CB_GETCURSEL, 0, 0));
     pendingSettings_.priceType = price == 1 ? PriceType::Mark : price == 2 ? PriceType::Index : PriceType::Last;
     pendingSettings_.showChange = SendMessageW(showChange_, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    pendingSettings_.changePeriod = SendMessageW(changePeriod_, CB_GETCURSEL, 0, 0) == 1
+        ? ChangePeriod::Today : ChangePeriod::Rolling24h;
     if (instrument)
     {
         if (selection < 0)

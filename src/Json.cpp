@@ -143,16 +143,16 @@ std::string FractionFromPercent(const std::string& percent)
     return std::to_string(value / 100.0);
 }
 
+double PositivePrice(const std::string& value)
+{
+    char* end = nullptr;
+    const double price = std::strtod(value.c_str(), &end);
+    return end != value.c_str() && *end == '\0' && std::isfinite(price) && price > 0 ? price : 0;
+}
+
 std::string FractionFromOpen(const std::string& last, const std::string& open)
 {
-    char* lastEnd = nullptr;
-    char* openEnd = nullptr;
-    const double lastValue = std::strtod(last.c_str(), &lastEnd);
-    const double openValue = std::strtod(open.c_str(), &openEnd);
-    if (lastEnd == last.c_str() || *lastEnd != '\0' || openEnd == open.c_str() ||
-        *openEnd != '\0' || !std::isfinite(lastValue) || !std::isfinite(openValue) || openValue == 0.0)
-        return {};
-    return std::to_string((lastValue - openValue) / openValue);
+    return ChangeFromReference(last, PositivePrice(open));
 }
 
 bool IsIpv4Literal(std::string_view value)
@@ -178,6 +178,14 @@ bool IsIpv4Literal(std::string_view value)
     }
     return segmentCount == 4;
 }
+}
+
+std::string ChangeFromReference(const std::string& last, double reference)
+{
+    const double current = PositivePrice(last);
+    if (current <= 0 || reference <= 0 || !std::isfinite(reference)) return {};
+    const double fraction = (current - reference) / reference;
+    return std::isfinite(fraction) ? std::to_string(fraction) : std::string{};
 }
 
 bool ParseKrakenStockResponse(const std::string& json,
@@ -278,7 +286,10 @@ bool ParseKrakenStockResponse(const std::string& json,
             // Reuse the quoted-string reader on the first element of the c (last trade) array.
             const std::string last = "{\"last\":" + std::string(object.substr(array + 1));
             if (!ExtractString(last, "last", ticker.lastPrice)) return fail("Kraken: invalid last trade");
-            // o is today's open, not the open 24 hours ago. Leave price24hPcnt empty.
+            ticker.exchangeSymbol = pair;
+            std::string open;
+            if (ExtractString(object, "o", open))
+                ticker.dailyChangePcnt = FractionFromOpen(ticker.lastPrice, open);
             tickers[ticker.symbol] = std::move(ticker);
         }
         position = end + 1;
@@ -383,6 +394,7 @@ bool ParseTickerResponse(const std::string& json,
         if (ExtractString(object, "symbol", ticker.symbol) &&
             ExtractString(object, "lastPrice", ticker.lastPrice))
         {
+            ticker.exchangeSymbol = ticker.symbol;
             ExtractString(object, "markPrice", ticker.markPrice);
             ExtractString(object, "indexPrice", ticker.indexPrice);
             ExtractString(object, "price24hPcnt", ticker.price24hPcnt);
@@ -423,6 +435,9 @@ bool ParseOkxTickerResponse(const std::string& json,
             !ExtractString(object, "last", ticker.lastPrice))
             return true;
         ticker.symbol = NormalizeOkxSymbol(std::move(instrumentId));
+        std::string dayOpen;
+        if (ExtractString(object, "sodUtc0", dayOpen))
+            ticker.dailyChangePcnt = FractionFromOpen(ticker.lastPrice, dayOpen);
         ExtractString(object, "open24h", open);
         ExtractString(object, "ts", ticker.timestamp);
         ticker.price24hPcnt = FractionFromOpen(ticker.lastPrice, open);
@@ -475,12 +490,15 @@ bool ParseBinanceTickerResponse(const std::string& json, bool coinMargined,
     if (!ForEachArrayObject(json, false, [&](std::string_view object) {
         Ticker ticker;
         std::string percent;
-        if (!ExtractString(object, "symbol", ticker.symbol) ||
+        if (!ExtractString(object, "symbol", ticker.exchangeSymbol) ||
             !ExtractString(object, "lastPrice", ticker.lastPrice))
             return true;
-        ticker.symbol = NormalizeBinanceSymbol(std::move(ticker.symbol), coinMargined);
+        ticker.symbol = NormalizeBinanceSymbol(ticker.exchangeSymbol, coinMargined);
         ExtractString(object, "priceChangePercent", percent);
         ticker.price24hPcnt = FractionFromPercent(percent);
+        std::string open;
+        if (ticker.price24hPcnt.empty() && ExtractString(object, "openPrice", open))
+            ticker.price24hPcnt = FractionFromOpen(ticker.lastPrice, open);
         if (!ticker.symbol.empty()) tickers[ticker.symbol] = std::move(ticker);
         return true;
     }, error))

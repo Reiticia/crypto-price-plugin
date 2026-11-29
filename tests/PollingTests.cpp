@@ -8,6 +8,7 @@
 #include <mutex>
 #include <map>
 #include <stdexcept>
+#include <cmath>
 
 HINSTANCE g_moduleInstance{};
 int main()
@@ -174,5 +175,34 @@ int main()
         std::lock_guard<std::mutex> lock(mutex);
         check(groupCalls.size() == 3, "poll requests are grouped by exchange and market");
     }
+    bool sawStockPrice = false, sawRollingChange = false;
+    StreamClient stocks([](DataSource, const std::wstring&, PriceType,
+                           std::unordered_map<std::string, Ticker>& tickers, std::wstring&) {
+        auto& ticker = tickers["AAPL"];
+        ticker.lastPrice = "120";
+        ticker.exchangeSymbol = "AAPLxUSD";
+        ticker.dailyChangePcnt = "0.20";
+        return true;
+    }, [&](DataSource source, const std::wstring& category, const std::string& symbol,
+           ChangePeriod period, long long target) {
+        std::lock_guard<std::mutex> lock(mutex);
+        check(sawStockPrice && source == DataSource::Kraken && category == L"US-STOCK" &&
+              symbol == "AAPLxUSD" && period == ChangePeriod::Rolling24h && target % 3600 == 0,
+              "stock rolling reference uses the native pair and does not block the initial price");
+        return 110.0;
+    });
+    settings.instruments = {{L"US-STOCK", L"AAPL", 2, DataSource::Kraken}};
+    stocks.Start(settings, 8, [&](unsigned long long, const std::vector<StreamQuote>& quotes) {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const auto& quote : quotes)
+        {
+            if (quote.success && quote.ticker.lastPrice == "120") sawStockPrice = true;
+            if (!quote.ticker.price24hPcnt.empty())
+                sawRollingChange = std::abs(std::stod(quote.ticker.price24hPcnt) - 10.0 / 110.0) < 1e-6;
+        }
+        wake.notify_all();
+    });
+    check(wait([&] { return sawRollingChange; }), "stock publishes rolling change after the separate history request");
+    stocks.Stop();
     return failures ? 1 : 0;
 }

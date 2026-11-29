@@ -30,6 +30,10 @@ BOOL CALLBACK Inspect(HWND window, LPARAM)
         const HWND mode = GetDlgItem(window, 1013);
         SendMessageW(mode, CB_SETCURSEL, targetMode == cryptoprice::UpdateMode::HttpPolling ? 1 : 0, 0);
         SendMessageW(window, WM_COMMAND, MAKEWPARAM(1013, CBN_SELCHANGE), reinterpret_cast<LPARAM>(mode));
+        SendMessageW(GetDlgItem(window, 1014), CB_SETCURSEL,
+                     targetMode == cryptoprice::UpdateMode::HttpPolling ? 1 : 0, 0);
+        SendMessageW(GetDlgItem(window, 1008), BM_SETCHECK,
+                     targetMode == cryptoprice::UpdateMode::HttpPolling ? BST_UNCHECKED : BST_CHECKED, 0);
         SetWindowTextW(GetDlgItem(window, 1007), targetMode == cryptoprice::UpdateMode::HttpPolling ? L"17" : L"invalid");
         PostMessageW(window, WM_COMMAND, IDOK, 0);
         return FALSE;
@@ -71,6 +75,12 @@ BOOL CALLBACK Inspect(HWND window, LPARAM)
     const HWND mode = GetDlgItem(window, 1013), interval = GetDlgItem(window, 1007);
     Check(SendMessageW(mode, CB_GETCURSEL, 0, 0) == 0 && !IsWindowEnabled(interval),
           "WebSocket is default and ignores polling interval");
+    const HWND period = GetDlgItem(window, 1014);
+    Check(SendMessageW(period, CB_GETCOUNT, 0, 0) == 2 &&
+          SendMessageW(period, CB_GETCURSEL, 0, 0) == 0,
+          "one of two change periods is selected, rolling by default");
+    SendMessageW(period, CB_SETCURSEL, 1, 0);
+    Check(SendMessageW(period, CB_GETCURSEL, 0, 0) == 1, "today period is selectable");
     SendMessageW(mode, CB_SETCURSEL, 1, 0);
     SendMessageW(window, WM_COMMAND, MAKEWPARAM(1013, CBN_SELCHANGE), reinterpret_cast<LPARAM>(mode));
     Check(IsWindowEnabled(interval), "HTTP mode enables polling interval");
@@ -107,6 +117,8 @@ int main()
     Check(settings.instruments == before, "cancellation preserves independent sources");
     Check(settings.updateMode == UpdateMode::WebSocket && settings.refreshSeconds == 5,
           "cancellation preserves transport settings");
+    Check(settings.changePeriod == ChangePeriod::Rolling24h && settings.showChange,
+          "cancellation preserves change display and period");
     // Empty lists validate locally; exercise accept and transport persistence
     // without exchange connectivity or credentials.
     saveMode = true;
@@ -117,11 +129,44 @@ int main()
     Check(OptionsWindow::Show(nullptr, settings), "accept HTTP transport settings");
     Check(settings.updateMode == UpdateMode::HttpPolling && settings.refreshSeconds == 17,
           "accepted HTTP mode preserves polling interval");
+    Check(settings.changePeriod == ChangePeriod::Today && !settings.showChange,
+          "today selection persists independently of hidden change");
     submitted = false;
     targetMode = UpdateMode::WebSocket;
     Check(OptionsWindow::Show(nullptr, settings), "accept WebSocket with unused invalid interval text");
     Check(settings.updateMode == UpdateMode::WebSocket && settings.refreshSeconds == 17,
           "WebSocket ignores interval editor and retains previous HTTP interval");
+    Check(settings.changePeriod == ChangePeriod::Rolling24h && settings.showChange,
+          "rolling period and visibility can be restored");
     KillTimer(nullptr, saveTimer);
+    wchar_t tempPath[MAX_PATH]{}, directory[MAX_PATH]{};
+    if (!GetTempPathW(MAX_PATH, tempPath) || !GetTempFileNameW(tempPath, L"cpt", 0, directory))
+        return 2;
+    DeleteFileW(directory);
+    if (!CreateDirectoryW(directory, nullptr)) return 2;
+    ConfigStore store;
+    store.SetDirectory(directory);
+    Settings legacy = store.Load();
+    Check(legacy.changePeriod == ChangePeriod::Rolling24h && legacy.showChange,
+          "missing configuration defaults to rolling and visible");
+    WritePrivateProfileStringW(L"General", L"ShowChange", L"0", store.Path().c_str());
+    legacy = store.Load();
+    Check(legacy.changePeriod == ChangePeriod::Rolling24h && !legacy.showChange,
+          "legacy visibility is preserved with default period");
+    legacy.changePeriod = ChangePeriod::Today;
+    Check(store.Save(legacy), "save today period");
+    Settings loaded = store.Load();
+    Check(loaded.changePeriod == ChangePeriod::Today && !loaded.showChange,
+          "today and hidden visibility survive INI round trip");
+    loaded.changePeriod = ChangePeriod::Rolling24h;
+    loaded.showChange = true;
+    Check(store.Save(loaded), "save rolling period");
+    loaded = store.Load();
+    Check(loaded.changePeriod == ChangePeriod::Rolling24h && loaded.showChange,
+          "rolling and visible survive INI round trip");
+    WritePrivateProfileStringW(L"General", L"ChangePeriod", L"invalid", store.Path().c_str());
+    Check(store.Load().changePeriod == ChangePeriod::Rolling24h, "invalid period defaults to rolling");
+    DeleteFileW(store.Path().c_str());
+    RemoveDirectoryW(directory);
     return failures ? 1 : 0;
 }

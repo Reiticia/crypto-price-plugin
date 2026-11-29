@@ -18,7 +18,7 @@
 - 支持“美股（USD）”：固定使用 Kraken xStocks 美元交易对，输入 `AAPL`、`TSLA`、`NVDA` 等代码；与加密标的可混合监控
 - “显示价格”可选择最新价格、标记价格或指数价格；该选项全局作用于合约，现货始终显示最新成交价
 - 合约显示为 `BTCUSDT`，现货显示为 `BTC/USDT`
-- 加密行情的 24 小时涨跌幅保留两位小数；美股仅显示最新价，不提供 24 小时涨跌幅
+- 涨跌幅可选滚动 24 小时或今日（UTC 零点开盘为基准），也可独立关闭显示；所有市场包括美股均遵循所选周期，无可用数据时显示 `--`，不会替换成另一周期
 - 价格小数位可配置：留空由程序按行情自动推断，也可固定为 0–10 位（每个标的独立设置）
 - 默认任务栏项目汇总所有标的，同时提供各标的独立显示项
 - 行情模式可选 WebSocket 推送或 HTTP 轮询，均按交易所／市场复用请求
@@ -39,14 +39,13 @@
 例如币本位 `BTCUSD` 会自动映射为 OKX 的 `BTC-USD-SWAP` 或 Binance 的 `BTCUSD_PERP`。
 Kraken 现货输入 `BTC/USD`、`BTC/USDT` 等实际交易对，`XBT` 自动映射为 `BTC`；
 USD 本位合约输入 `BTCUSD`、`ETHUSD`（对应 `PF_XBTUSD` 等），不冒充 USDT/USDC 报价，
-不包含交割及 PI 反向合约。Kraken 现货在 WebSocket 模式使用真实 `change_pct` 显示 24 小时涨跌幅，HTTP 模式不提供该百分比；合约
-支持最新价、标记价、指数价及 24 小时涨跌幅。Bybit USDC 合约输入 `BTCUSDC`，内部匹配
+不包含交割及 PI 反向合约。Bybit USDC 合约输入 `BTCUSDC`，内部匹配
 `BTCPERP` 等真实交易所代码；交割合约会被过滤。
 
 “美股（USD）”的数据源固定为 Kraken xStocks，不受全局“显示价格”影响；显示为
 `AAPL/USD`，不是 USDT 报价，也不按 USDT = USD 换算。行情为交易所的代币化美股／ETF
 （xStocks），不是证券交易所原生报价，价格可能存在偏差；仅支持 Kraken 已上线的 USD 标的。
-Kraken ticker 的开盘价是当日开盘价，不能用于推算滚动 24 小时涨跌幅，因此美股不显示百分比。
+Kraken xStocks 的 WebSocket 原生 `change_pct` 为滚动 24 小时涨跌幅；HTTP 使用截至 24 小时前最近一根已结束小时 K 线的收盘价计算（最多回溯七天，按小时缓存）。今日涨跌以 UTC 00:00 开盘价为基准，来自原生字段或后台 OHLC 请求。两种涨跌幅均以最新成交价为分子，即使合约显示的是标记价或指数价；数据不可用时显示占位符，不替换周期。
 
 ## 构建
 
@@ -108,6 +107,7 @@ build/
 
 模式切换会停用旧会话，丢弃迟到结果；两种模式不会自动互相回退。每次 TrafficMonitor 刷新直接应用最新缓存，实际重绘频率由宿主控制。
 配置保存为 `[General] UpdateMode=websocket` 或 `http`；`RefreshSeconds=5` 仅作用于 HTTP，旧配置未指定模式时默认 WebSocket。
+涨跌周期保存在 `[General] ChangePeriod=rolling24h`（默认）或 `today`；`ShowChange` 独立控制是否显示，旧配置未指定周期时使用滚动 24 小时。
 两种模式启动后台行情后 DLL 都会保持映射，替换前均须退出宿主。
 
 1. 完全退出 TrafficMonitor。

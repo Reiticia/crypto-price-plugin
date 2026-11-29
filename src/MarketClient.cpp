@@ -352,6 +352,59 @@ bool MarketClient::FetchCategory(DataSource source, const std::wstring& category
     }
 }
 
+double MarketClient::FetchChangeReference(DataSource source, const std::wstring& category,
+                                          const std::string& exchangeSymbol, ChangePeriod period,
+                                          long long targetSeconds) const
+{
+    const std::wstring symbol(exchangeSymbol.begin(), exchangeSymbol.end());
+    const bool spot = category == L"SPOT";
+    const bool coin = category == L"COIN-FUTURES";
+    const bool krakenFutures = source == DataSource::Kraken && category == L"USD-FUTURES";
+    const wchar_t* host = nullptr;
+    std::wstring path;
+    switch (source)
+    {
+    case DataSource::Kraken:
+        if (krakenFutures)
+        {
+            host = L"futures.kraken.com";
+            path = L"/api/charts/v1/trade/" + symbol + L"/1d?count=2";
+        }
+        else
+        {
+            host = L"api.kraken.com";
+            const bool rolling = period == ChangePeriod::Rolling24h;
+            path = L"/0/public/OHLC?pair=" + symbol +
+                   (rolling ? L"&interval=60&since=" : L"&interval=1440&since=") +
+                   std::to_wstring(rolling ? targetSeconds - 7 * 86400 : targetSeconds);
+            if (category == L"US-STOCK") path += L"&asset_class=tokenized_asset";
+        }
+        break;
+    case DataSource::Bybit:
+        host = L"api.bybit.com";
+        path = L"/v5/market/kline?symbol=" + symbol + L"&interval=D&limit=2&category=" +
+               (spot ? L"spot" : coin ? L"inverse" : L"linear");
+        break;
+    case DataSource::Binance:
+        host = spot ? L"api.binance.com" : coin ? L"dapi.binance.com" : L"fapi.binance.com";
+        path = std::wstring(spot ? L"/api/v3/klines" : coin ? L"/dapi/v1/klines" : L"/fapi/v1/klines") +
+               L"?symbol=" + symbol + L"&interval=1d&limit=2";
+        break;
+    case DataSource::Bitget:
+        host = L"api.bitget.com";
+        // Bitget's UTA 1D candles open at UTC+8; the 00:00 UTC hourly candle gives the UTC open.
+        path = L"/api/v3/market/candles?category=" + category + L"&symbol=" + symbol +
+               L"&interval=1H&limit=25";
+        break;
+    case DataSource::Okx:
+        return 0; // The ticker provides sodUtc0 directly.
+    }
+    std::string body;
+    std::wstring error;
+    return HttpGet(host, path, host, body, error)
+        ? ParseChangeReference(body, source, krakenFutures, period, targetSeconds) : 0;
+}
+
 bool MarketClient::FetchStreamMetadata(DataSource source, const std::wstring& category,
                                        std::vector<std::string>& pages, std::wstring& error) const
 {

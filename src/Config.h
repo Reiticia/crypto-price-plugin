@@ -30,6 +30,12 @@ enum class PriceType
     Index,
 };
 
+enum class ChangePeriod
+{
+    Rolling24h,
+    Today,
+};
+
 struct Instrument
 {
     std::wstring category{L"USDT-FUTURES"};
@@ -52,6 +58,7 @@ struct Settings
     int refreshSeconds{5}; // HTTP polling only, 2..300 seconds.
     PriceType priceType{PriceType::Last};
     bool showChange{true};
+    ChangePeriod changePeriod{ChangePeriod::Rolling24h};
 };
 
 // 按价格字符串推断小数位数（小数点后位数，限制在 0..10），供自动精度使用。
@@ -62,7 +69,6 @@ bool IsValidSymbol(const std::wstring& value);
 std::wstring NormalizeStockSymbol(std::wstring value);
 bool IsValidInstrumentSymbol(const Instrument& instrument);
 bool IsSupportedMarket(DataSource source, const std::wstring& category);
-bool Supports24HourChange(const Instrument& instrument);
 DataSource InstrumentSource(const Instrument& instrument);
 const wchar_t* InstrumentSourceName(const Instrument& instrument);
 std::wstring FormatInstrumentSymbol(const Instrument& instrument);

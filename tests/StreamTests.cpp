@@ -40,12 +40,13 @@ int main()
     check(okx.port == 443 && okx.subscriptions[0].find("BTC-USDT-SWAP") != std::string::npos &&
           okx.subscriptions[0].find("index-tickers") != std::string::npos, "OKX port 443 plus three price channels");
     cache.clear();
-    ApplyStreamMessage(okx, R"({"arg":{"channel":"tickers","instId":"BTC-USDT-SWAP"},"data":[{"last":"100","open24h":"80"}]})", cache);
+    ApplyStreamMessage(okx, R"({"arg":{"channel":"tickers","instId":"BTC-USDT-SWAP"},"data":[{"last":"100","open24h":"80","sodUtc0":"125"}]})", cache);
     ApplyStreamMessage(okx, R"({"arg":{"channel":"mark-price","instId":"BTC-USDT-SWAP"},"data":[{"markPx":"101"}]})", cache);
     ApplyStreamMessage(okx, R"({"arg":{"channel":"index-tickers","instId":"BTC-USDT"},"data":[{"idxPx":"102"}]})", cache);
     check(cache.at("BTCUSDT").lastPrice == "100" && cache.at("BTCUSDT").markPrice == "101" &&
-          cache.at("BTCUSDT").indexPrice == "102" && std::stod(cache.at("BTCUSDT").price24hPcnt) == 0.25,
-          "OKX channels merge instead of resetting each other");
+          cache.at("BTCUSDT").indexPrice == "102" && std::stod(cache.at("BTCUSDT").price24hPcnt) == 0.25 &&
+          std::stod(cache.at("BTCUSDT").dailyChangePcnt) == -0.2,
+          "OKX price channels preserve both distinct changes from the ticker");
 
     auto binance = planFor(DataSource::Binance, L"COIN-FUTURES", L"BTCUSD");
     check(binance.path == L"/market/ws" && binance.subscriptions[0].find("btcusd_perp@markPrice@1s") != std::string::npos,
@@ -74,7 +75,9 @@ int main()
     check(stock.symbols.size() == 1 && stock.subscriptions[0].find("AAPLx/USD") != std::string::npos, "Kraken xStocks subscribes actual USD token symbol");
     cache.clear();
     ApplyStreamMessage(stock, R"({"channel":"ticker","type":"snapshot","data":[{"symbol":"AAPLx/USD","last":352.5,"change_pct":1}]})", cache);
-    check(cache.at("AAPL").lastPrice == "352.5" && cache.at("AAPL").price24hPcnt.empty(), "stock does not invent a conventional stock change");
+    check(cache.at("AAPL").lastPrice == "352.5" && std::stod(cache.at("AAPL").price24hPcnt) == 0.01 &&
+          cache.at("AAPL").dailyChangePcnt.empty(),
+          "xStocks use Kraken's actual rolling percentage without substituting it for daily");
     const std::string restrictedPairs = R"({"error":[],"result":{
       "AAPLxUSD":{"wsname":"AAPLx/USD","status":"online","aclass_base":"tokenized_asset"},
       "SNDKxUSD":{"wsname":"SNDKx/USD","status":"post_only","aclass_base":"tokenized_asset"},

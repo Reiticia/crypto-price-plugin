@@ -18,6 +18,10 @@ public:
     bool FetchStreamMetadata(DataSource source, const std::wstring& category,
                              std::vector<std::string>& pages, std::wstring& error) const;
 
+    double FetchChangeReference(DataSource source, const std::wstring& category,
+                                const std::string& exchangeSymbol, ChangePeriod period,
+                                long long targetSeconds) const;
+
 private:
     bool FetchKraken(const std::wstring& category,
                      std::unordered_map<std::string, Ticker>& tickers, std::wstring& error) const;

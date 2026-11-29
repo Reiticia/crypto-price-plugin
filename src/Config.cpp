@@ -102,11 +102,6 @@ bool IsSupportedMarket(DataSource source, const std::wstring& category)
            category == L"USDC-FUTURES" || category == L"COIN-FUTURES";
 }
 
-bool Supports24HourChange(const Instrument& instrument)
-{
-    // Kraken WebSocket v2 supplies a genuine rolling change_pct (unlike REST o).
-    return instrument.category != L"US-STOCK";
-}
 
 DataSource InstrumentSource(const Instrument& instrument)
 {
@@ -209,6 +204,8 @@ Settings ConfigStore::Load() const
     settings.refreshSeconds = std::clamp(
         static_cast<int>(GetPrivateProfileIntW(L"General", L"RefreshSeconds", 5, loadPath->c_str())), 2, 300);
     settings.showChange = GetPrivateProfileIntW(L"General", L"ShowChange", 1, loadPath->c_str()) != 0;
+    settings.changePeriod = ReadString(*loadPath, L"General", L"ChangePeriod", L"rolling24h") == L"today"
+        ? ChangePeriod::Today : ChangePeriod::Rolling24h;
     settings.priceType = PriceTypeFromKey(ReadString(*loadPath, L"General", L"PriceType", L"last"));
     // Migrate the old global source only when a per-instrument key is absent.
     const std::wstring legacySource = ReadString(*loadPath, L"General", L"DataSource", L"bitget");
@@ -249,6 +246,7 @@ bool ConfigStore::Save(const Settings& settings) const
     ok &= write(L"General", L"UpdateMode", settings.updateMode == UpdateMode::HttpPolling ? L"http" : L"websocket");
     ok &= write(L"General", L"RefreshSeconds", std::to_wstring(std::clamp(settings.refreshSeconds, 2, 300)));
     ok &= write(L"General", L"ShowChange", settings.showChange ? L"1" : L"0");
+    ok &= write(L"General", L"ChangePeriod", settings.changePeriod == ChangePeriod::Today ? L"today" : L"rolling24h");
     ok &= write(L"General", L"PriceType", PriceTypeKey(settings.priceType));
     const std::size_t count = (std::min)(settings.instruments.size(), kMaxInstruments);
     ok &= write(L"General", L"Count", std::to_wstring(count));
