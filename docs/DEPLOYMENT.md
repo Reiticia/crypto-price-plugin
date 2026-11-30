@@ -37,6 +37,9 @@ CryptoPrice.dll
 
 ## 3. 发布构建
 
+GitHub Actions 使用预装 Visual Studio 2022 的 `windows-2022` 镜像构建两个架构，
+与本地 CMake 预设的生成器一致。
+
 x64：
 
 ```powershell

@@ -51,7 +51,7 @@ jobs:
   build:
     name: Build ${{ matrix.label }}
     needs: metadata
-    runs-on: windows-latest
+    runs-on: windows-2022 # Matches the Visual Studio 17 2022 CMake presets.
     strategy:
       fail-fast: false
       matrix:
