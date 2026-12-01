@@ -1,6 +1,9 @@
 #include "CryptoPricePlugin.h"
+#include <chrono>
+#include <future>
 #include <iostream>
 #include <string>
+#include <thread>
 
 namespace cryptoprice
 {
@@ -17,13 +20,17 @@ struct CryptoPricePluginTestAccess
         settings.showChange = false;
         settings.instruments = {{L"SPOT", L"BTCUSDT", 2, DataSource::Bitget},
                                 {L"SPOT", L"ETHUSDT", 2, DataSource::Bitget}};
-        plugin.ApplySettings(settings);
-        const auto generation = plugin.generation_.load();
-        plugin.pending_ = {generation, {}};
-        for (const auto& instrument : settings.instruments)
-            plugin.pending_.quotes.push_back({instrument, false, {}, L"Waiting"});
-        // Exercise the real host callback without starting network workers.
-        plugin.streamStarted_ = true;
+        const auto seed = [&](const Settings& selected) {
+            plugin.ApplySettings(selected);
+            const auto current = plugin.generation_.load();
+            plugin.pending_ = {current, {}};
+            for (const auto& instrument : selected.instruments)
+                plugin.pending_.quotes.push_back({instrument, false, {}, L"Waiting"});
+            // Exercise the real host callback without starting network workers.
+            plugin.streamStarted_ = true;
+            return current;
+        };
+        const auto generation = seed(settings);
         const auto price = [](std::size_t index, const char* last) {
             Ticker ticker;
             ticker.lastPrice = last;
@@ -82,15 +89,13 @@ struct CryptoPricePluginTestAccess
         Settings changes;
         changes.instruments = {{L"US-STOCK", L"AAPL", 2, DataSource::Kraken},
                                {L"SPOT", L"BTCUSD", 2, DataSource::Kraken}};
-        plugin.ApplySettings(changes);
+        const auto rollingGeneration = seed(changes);
         Ticker ticker;
         ticker.lastPrice = "100";
         ticker.price24hPcnt = "0.12";
         ticker.dailyChangePcnt = "-0.03";
-        plugin.UpdateItem(0, {changes.instruments[0], true, ticker, {}}, changes);
-        plugin.UpdateItem(1, {changes.instruments[1], true, ticker, {}}, changes);
-        plugin.RebuildAggregate();
-        plugin.RebuildTooltip(2);
+        plugin.QueueStreamQuotes(rollingGeneration, {{0, true, ticker, {}}, {1, true, ticker, {}}});
+        plugin.DataRequired();
         check(value(0) == L"100.00 +12.00%" && value(1) == L"100.00 +12.00%",
               "rolling change applies to stocks and crypto");
         check(std::wstring(plugin.GetItem(1)->GetItemValueSampleText()).find(L'%') != std::wstring::npos &&
@@ -99,25 +104,104 @@ struct CryptoPricePluginTestAccess
         check(std::wstring(plugin.GetTooltipInfo()).find(L"滚动 24 小时") != std::wstring::npos,
               "tooltip identifies rolling period");
         changes.changePeriod = ChangePeriod::Today;
-        plugin.ApplySettings(changes);
-        plugin.UpdateItem(0, {changes.instruments[0], true, ticker, {}}, changes);
-        plugin.RebuildTooltip(2);
+        const auto todayGeneration = seed(changes);
+        plugin.QueueStreamQuotes(todayGeneration, {{0, true, ticker, {}}});
+        plugin.DataRequired();
         check(value(0) == L"100.00 -3.00%" &&
               std::wstring(plugin.GetTooltipInfo()).find(L"今日涨跌（UTC）") != std::wstring::npos,
               "today displays only daily change with UTC tooltip");
         ticker.dailyChangePcnt.clear();
-        plugin.UpdateItem(0, {changes.instruments[0], true, ticker, {}}, changes);
+        plugin.QueueStreamQuotes(todayGeneration, {{0, true, ticker, {}}});
+        plugin.DataRequired();
         check(value(0) == L"100.00 --", "missing today does not fall back to rolling");
         changes.changePeriod = ChangePeriod::Rolling24h;
+        const auto noReferenceGeneration = seed(changes);
         ticker.price24hPcnt.clear();
         ticker.dailyChangePcnt = "0.03";
-        plugin.UpdateItem(0, {changes.instruments[0], true, ticker, {}}, changes);
+        plugin.QueueStreamQuotes(noReferenceGeneration, {{0, true, ticker, {}}});
+        plugin.DataRequired();
         check(value(0) == L"100.00 --", "missing rolling does not fall back to today");
         changes.showChange = false;
-        plugin.ApplySettings(changes);
-        plugin.UpdateItem(0, {changes.instruments[0], true, ticker, {}}, changes);
+        const auto hiddenGeneration = seed(changes);
+        plugin.QueueStreamQuotes(hiddenGeneration, {{0, true, ticker, {}}});
+        plugin.DataRequired();
         check(value(0) == L"100.00" && std::wstring(plugin.GetItem(1)->GetItemValueSampleText()).find(L'%') == std::wstring::npos,
               "hide switch removes change and reserved width");
+
+        const auto* item = plugin.GetItem(1);
+        const wchar_t* heldLabel = item->GetItemLableText();
+        const wchar_t* heldValue = item->GetItemValueText();
+        const wchar_t* heldTooltip = plugin.GetTooltipInfo();
+        const std::wstring labelBefore = heldLabel, tooltipBefore = heldTooltip;
+        std::thread writer([&] {
+            for (int i = 0; i < 100; ++i)
+            {
+                const auto current = seed(i % 2 ? changes : settings);
+                plugin.QueueStreamQuotes(current, {price(0, i % 2 ? "200" : "300")});
+                plugin.DataRequired();
+            }
+        });
+        for (int i = 0; i < 100; ++i)
+        {
+            check(labelBefore == heldLabel && std::wstring(heldValue) == L"100.00" &&
+                  tooltipBefore == heldTooltip, "host text pointers survive quote and configuration publications");
+            check(!std::wstring(item->GetItemName()).empty() &&
+                  !std::wstring(item->GetItemValueSampleText()).empty(), "another getter does not invalidate held text");
+        }
+        writer.join();
+        check(value(0) == L"200.00", "getter picks up the new quote when called again");
+
+        using namespace std::chrono_literals;
+        struct PollState
+        {
+            std::promise<void> oldEntered, releaseOld, oldReturned;
+            std::shared_future<void> released = releaseOld.get_future().share();
+        };
+        const auto pollState = std::make_shared<PollState>();
+        CryptoPricePlugin polling([pollState](DataSource source, const std::wstring&, PriceType,
+            std::unordered_map<std::string, Ticker>& quotes, std::wstring&) {
+            const bool old = source == DataSource::Bitget;
+            if (old)
+            {
+                pollState->oldEntered.set_value();
+                pollState->released.wait();
+            }
+            quotes[old ? "BTCUSDT" : "ETHUSDT"].lastPrice = old ? "111" : "222";
+            if (old) pollState->oldReturned.set_value();
+            return true;
+        });
+        settings.updateMode = UpdateMode::HttpPolling;
+        settings.instruments.resize(1);
+        polling.ApplySettings(settings);
+        polling.DataRequired();
+        check(pollState->oldEntered.get_future().wait_for(2s) == std::future_status::ready,
+              "old session has a poll in flight before switching settings");
+        std::atomic<bool> stopMonitor{false};
+        std::thread monitor([&] {
+            while (!stopMonitor)
+            {
+                polling.DataRequired();
+                std::this_thread::sleep_for(1ms);
+            }
+        });
+        settings.instruments[0] = {L"SPOT", L"ETHUSDT", 2, DataSource::Okx};
+        polling.ApplySettings(settings);
+        const auto* switched = polling.GetItem(1);
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (std::wstring(switched->GetItemValueText()) != L"222.00" &&
+               std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(1ms);
+        check(std::wstring(switched->GetItemValueText()) == L"222.00" &&
+              std::wstring(switched->GetItemLableText()).find(L"ETH") != std::wstring::npos,
+              "monitor starts and displays the new session while the old poll is blocked");
+        pollState->releaseOld.set_value();
+        check(pollState->oldReturned.get_future().wait_for(2s) == std::future_status::ready,
+              "old request finishes after the new quote is displayed");
+        stopMonitor = true;
+        monitor.join();
+        polling.DataRequired();
+        check(std::wstring(switched->GetItemValueText()) == L"222.00",
+              "late old quote cannot overwrite the new instrument");
         return failures ? 1 : 0;
     }
 };

@@ -92,10 +92,19 @@ PriceItem::PriceItem(std::size_t index)
 {
 }
 
+void PriceItem::Publish()
+{
+    const auto view = published_.Load();
+    if (view->name == name_ && view->label == label_ && view->value == value_ && view->sample == sample_)
+        return;
+    published_.Publish({name_, label_, value_, sample_});
+}
+
 int PriceItem::GetItemWidthEx(void* hdc) const
 {
     if (!customDraw_ || !hdc) return 0;
-    const std::wstring sample = label_ + sample_;
+    const auto view = published_.Load();
+    const std::wstring sample = view->label + view->sample;
     SIZE size{};
     return GetTextExtentPoint32W(static_cast<HDC>(hdc), sample.c_str(),
                                  static_cast<int>(sample.size()), &size)
@@ -106,6 +115,9 @@ void PriceItem::DrawItem(void* hdc, int x, int y, int width, int height, bool)
 {
     if (!customDraw_ || !hdc || width <= 0 || height <= 0) return;
 
+    const auto view = published_.Load();
+    const auto& label = view->label;
+    const auto& value = view->value;
     HDC deviceContext = static_cast<HDC>(hdc);
     const int saved = SaveDC(deviceContext);
     SetBkMode(deviceContext, TRANSPARENT);
@@ -118,18 +130,18 @@ void PriceItem::DrawItem(void* hdc, int x, int y, int width, int height, bool)
 
     RECT labelRect{x, y, x + width, y + height};
     SIZE labelSize{};
-    GetTextExtentPoint32W(deviceContext, label_.c_str(), static_cast<int>(label_.size()),
+    GetTextExtentPoint32W(deviceContext, label.c_str(), static_cast<int>(label.size()),
                           &labelSize);
     labelRect.right = (std::min)(labelRect.right, labelRect.left + labelSize.cx);
     SetTextColor(deviceContext, labelColor);
-    DrawTextW(deviceContext, label_.c_str(), static_cast<int>(label_.size()), &labelRect,
+    DrawTextW(deviceContext, label.c_str(), static_cast<int>(label.size()), &labelRect,
               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     const LONG valueLeft = (std::min)(static_cast<LONG>(x) + labelSize.cx,
                                       static_cast<LONG>(x + width));
     RECT valueRect{valueLeft, y, x + width, y + height};
     SetTextColor(deviceContext, valueColor);
-    DrawTextW(deviceContext, value_.c_str(), static_cast<int>(value_.size()), &valueRect,
+    DrawTextW(deviceContext, value.c_str(), static_cast<int>(value.size()), &valueRect,
               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     if (saved != 0) RestoreDC(deviceContext, saved);
 }
@@ -142,12 +154,12 @@ CryptoPricePlugin& CryptoPricePlugin::Instance()
     return *instance;
 }
 
-CryptoPricePlugin::CryptoPricePlugin()
+CryptoPricePlugin::CryptoPricePlugin(StreamClient::Fetcher fetcher)
     : items_{PriceItem(0), PriceItem(1), PriceItem(2), PriceItem(3),
              PriceItem(4), PriceItem(5), PriceItem(6), PriceItem(7),
              PriceItem(8), PriceItem(9), PriceItem(10), PriceItem(11),
              PriceItem(12), PriceItem(13), PriceItem(14), PriceItem(15),
-             PriceItem(16)}
+             PriceItem(16)}, streams_(std::move(fetcher))
 {
     // 保留旧版第一个显示项的 ID，使升级后原来已勾选的任务栏项目自动变为汇总项。
     items_[0].id_ = L"CryptoPrice0";
@@ -159,10 +171,13 @@ CryptoPricePlugin::CryptoPricePlugin()
         items_[index + 1].customDraw_ = true;
     }
     UpdatePlaceholder();
+    items_[0].Publish();
+    publishedTooltip_.Publish(L"Crypto 行情：等待数据");
 }
 
 CryptoPricePlugin::~CryptoPricePlugin()
 {
+    std::lock_guard<std::mutex> lock(settingsMutex_);
     shuttingDown_ = true;
     streams_.Stop();
 }
@@ -199,7 +214,7 @@ ITMPlugin::OptionReturn CryptoPricePlugin::ShowOptionsDialog(void* parent)
         MessageBoxW(static_cast<HWND>(parent), L"无法保存 CryptoPrice.ini，请检查配置目录权限。",
                     L"Crypto 行情", MB_OK | MB_ICONWARNING);
     ApplySettings(std::move(draft));
-    StartRefresh(true);
+    StartRefresh(false);
     return OR_OPTION_CHANGED;
 }
 
@@ -219,7 +234,7 @@ const wchar_t* CryptoPricePlugin::GetInfo(PluginInfoIndex index)
 
 const wchar_t* CryptoPricePlugin::GetTooltipInfo()
 {
-    return tooltip_.c_str();
+    return publishedTooltip_.Pin(0)->c_str();
 }
 
 void CryptoPricePlugin::OnExtenedInfo(ExtendedInfoIndex index, const wchar_t* data)
@@ -274,6 +289,9 @@ void CryptoPricePlugin::ApplySettings(Settings settings)
         settings.instruments.resize(kMaxInstruments);
     {
         std::lock_guard<std::mutex> lock(settingsMutex_);
+        streams_.Stop();
+        ++generation_;
+        streamStarted_ = false;
         settings_ = std::move(settings);
         items_[0].name_ = SummarySource(settings_) + L" 行情汇总";
         items_[0].label_ = L"行情: ";
@@ -302,35 +320,31 @@ void CryptoPricePlugin::ApplySettings(Settings settings)
         UpdatePlaceholder();
         RebuildAggregate();
         RebuildTooltip(settings_.instruments.size());
+        for (auto& item : items_) item.Publish();
     }
-    ++generation_;
-    {
-        std::lock_guard<std::mutex> refreshLock(refreshMutex_);
-        streamStarted_ = false;
-    }
-    streams_.Stop();
 }
 
 void CryptoPricePlugin::ApplyPendingResult()
 {
-    std::lock_guard<std::mutex> refreshLock(refreshMutex_);
+    std::lock_guard<std::mutex> stateLock(settingsMutex_);
     PendingResult result;
     {
         std::lock_guard<std::mutex> lock(pendingMutex_);
         if (!hasPending_) return;
-        // Consume the latest pushed quotes on every host refresh, without an
-        // additional timer. Workers only write pending state: the host owns
-        // display strings and may retain their c_str() pointers while drawing.
+        // Consume the latest pushed quotes on every host refresh.
         result = pending_;
         hasPending_ = false;
     }
     if (result.generation != generation_.load()) return;
 
-    std::lock_guard<std::mutex> lock(settingsMutex_);
     const std::size_t count = (std::min)(result.quotes.size(), settings_.instruments.size());
     for (std::size_t index = 0; index < count; ++index)
+    {
         UpdateItem(index, result.quotes[index], settings_);
+        items_[index + 1].Publish();
+    }
     RebuildAggregate();
+    items_[0].Publish();
     RebuildTooltip(settings_.instruments.size());
 }
 
@@ -351,17 +365,13 @@ void CryptoPricePlugin::QueueStreamQuotes(unsigned long long generation, const s
 
 void CryptoPricePlugin::StartRefresh(bool force)
 {
-    std::lock_guard<std::mutex> refreshLock(refreshMutex_);
+    std::lock_guard<std::mutex> stateLock(settingsMutex_);
     if (shuttingDown_ || (streamStarted_ && !force)) return;
-    Settings snapshot;
-    {
-        std::lock_guard<std::mutex> lock(settingsMutex_);
-        snapshot = settings_;
-    }
-    const auto generation = generation_.load();
+    const Settings& snapshot = settings_;
+    const auto generation = ++generation_;
     streams_.Stop();
     {
-        std::lock_guard<std::mutex> lock(pendingMutex_);
+        std::lock_guard<std::mutex> pendingLock(pendingMutex_);
         pending_ = {generation, {}};
         for (const auto& instrument : snapshot.instruments)
             pending_.quotes.push_back({instrument, false, {}, snapshot.updateMode == UpdateMode::HttpPolling
@@ -395,9 +405,6 @@ void CryptoPricePlugin::UpdateItem(std::size_t index, const QuoteResult& result,
                                    const Settings& settings)
 {
     PriceItem& item = items_[index + 1];
-    item.name_ = std::wstring(InstrumentSourceName(result.instrument)) + L" " +
-                 DisplaySymbol(result.instrument);
-    item.label_ = DisplaySymbol(result.instrument) + L": ";
     if (!result.success)
     {
         item.value_ = L"--";
@@ -468,7 +475,9 @@ void CryptoPricePlugin::RebuildTooltip(std::size_t itemCount)
             line += L"（" + item.detail_.substr(0, 40) + (item.detail_.size() > 40 ? L"…" : L"") + L"）";
         lines.push_back(std::move(line));
     }
-    tooltip_ = BuildCompactTooltip(title, lines);
+    auto tooltip = BuildCompactTooltip(title, lines);
+    if (*publishedTooltip_.Load() != tooltip)
+        publishedTooltip_.Publish(std::move(tooltip));
 }
 } // namespace cryptoprice
 

@@ -135,6 +135,7 @@ StreamPlan BuildStreamPlan(DataSource source, const std::wstring& category,
     }
     if (source == DataSource::Bybit)
     {
+        if (metadata.empty()) throw std::runtime_error("Bybit instrument metadata required");
         const std::string expected = category == L"SPOT" ? "spot" : category == L"COIN-FUTURES" ? "inverse" : "linear";
         for (const auto& page : metadata)
         {
@@ -155,22 +156,29 @@ StreamPlan BuildStreamPlan(DataSource source, const std::wstring& category,
         }
     }
     std::vector<std::string> args;
-    for (const auto& instrument : instruments)
+    for (std::size_t i = 0; i < instruments.size(); ++i)
     {
+        const auto& instrument = instruments[i];
         const std::string configured = Ascii(instrument.symbol);
         std::string wire = configured;
         if (source == DataSource::Kraken || source == DataSource::Bybit)
         {
-            {
-                const auto found = candidates.find(configured);
-                if (found == candidates.end()) throw std::runtime_error("No exchange instrument metadata for " + configured);
-                wire = found->second;
-            }
+            const auto found = candidates.find(configured);
+            if (found == candidates.end()) { plan.missing.push_back(i); continue; }
+            wire = found->second;
         }
         else if (source == DataSource::Okx)
         {
             std::string quote;
-            for (const char* q : {"FDUSD", "USDT", "USDC", "TUSD", "USD", "BTC", "ETH", "EUR", "GBP", "DAI", "BRL", "TRY"})
+            if (!Spot(plan))
+            {
+                quote = category == L"USDT-FUTURES" ? "USDT" :
+                    category == L"USDC-FUTURES" ? "USDC" : "USD";
+                if (configured.size() <= quote.size() ||
+                    configured.compare(configured.size() - quote.size(), quote.size(), quote) != 0)
+                    throw std::runtime_error("Cannot resolve OKX quote currency");
+            }
+            else for (const char* q : {"FDUSD", "USDT", "USDC", "TUSD", "USD", "BTC", "ETH", "EUR", "GBP", "DAI", "BRL", "TRY"})
             {
                 const std::string suffix = q;
                 if (configured.size() > suffix.size() && configured.compare(configured.size()-suffix.size(), suffix.size(), suffix) == 0)
@@ -203,7 +211,11 @@ StreamPlan BuildStreamPlan(DataSource source, const std::wstring& category,
             if (!Spot(plan)) args.push_back(JsonQuote(Lower(wire) + "@markPrice@1s"));
         }
     }
-    if (args.empty()) throw std::runtime_error("Empty WebSocket subscription");
+    if (args.empty())
+    {
+        if (!plan.missing.empty()) return plan;
+        throw std::runtime_error("Empty WebSocket subscription");
+    }
     if (source == DataSource::Kraken)
     {
         if (category == L"USD-FUTURES")

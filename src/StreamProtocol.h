@@ -19,10 +19,12 @@ struct StreamPlan
     std::string heartbeat;
     // Wire identifier -> configured symbol (e.g. BTCPERP -> BTCUSDC).
     std::map<std::string, std::string> symbols;
+    // Positions in the input instruments whose exchange metadata is unavailable.
+    std::vector<std::size_t> missing;
 };
 
 std::string JsonQuote(const std::string& text);
-// Metadata is optional except Kraken spot/stocks and Bybit. It contains no prices.
+// Metadata is required for Kraken and Bybit. It contains no prices.
 StreamPlan BuildStreamPlan(DataSource source, const std::wstring& category,
                            const std::vector<Instrument>& instruments,
                            const std::vector<std::string>& metadata);

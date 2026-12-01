@@ -201,6 +201,40 @@ struct StreamClient::Session : std::enable_shared_from_this<Session>
                         throw std::runtime_error("Metadata: " + Utf8(error));
                     if (Stopped()) break;
                     plan = BuildStreamPlan(source, category, instruments, metadata);
+                    if (!plan.missing.empty())
+                    {
+                        std::vector<Instrument> missingInstruments, availableInstruments;
+                        std::vector<std::size_t> missingIndexes, availableIndexes;
+                        for (std::size_t i = 0; i < indexes.size(); ++i)
+                        {
+                            if (std::binary_search(plan.missing.begin(), plan.missing.end(), i))
+                            {
+                                missingInstruments.push_back(instruments[i]);
+                                missingIndexes.push_back(indexes[i]);
+                            }
+                            else
+                            {
+                                availableInstruments.push_back(instruments[i]);
+                                availableIndexes.push_back(indexes[i]);
+                            }
+                        }
+                        Status(missingIndexes, L"未找到交易所标的元数据，正在重试");
+                        if (availableIndexes.empty())
+                        {
+                            if (Wait(std::chrono::seconds(backoff))) break;
+                            backoff = (std::min)(backoff * 2, 30);
+                            continue;
+                        }
+                        // Recover missing symbols on a separate connection. Existing
+                        // subscriptions and quotes remain live during metadata retries.
+                        auto self = shared_from_this();
+                        std::thread([self, source, category, missingInstruments = std::move(missingInstruments),
+                                     missingIndexes = std::move(missingIndexes)]() mutable {
+                            self->Run(source, std::move(category), std::move(missingInstruments), std::move(missingIndexes));
+                        }).detach();
+                        instruments = std::move(availableInstruments);
+                        indexes = std::move(availableIndexes);
+                    }
                     havePlan = true;
                 }
                 Connect(plan, indexes, backoff);

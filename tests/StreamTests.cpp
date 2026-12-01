@@ -32,9 +32,29 @@ int main()
     try { ApplyStreamMessage(bybit, R"({"op":"subscribe","success":false,"ret_msg":"invalid symbol"})", cache); }
     catch (...) { rejected = true; }
     check(rejected, "subscription failures surface as reconnect errors");
-    rejected = false;
-    try { planFor(DataSource::Bybit, L"USDT-FUTURES", L"BTCUSDT", {info}); } catch (...) { rejected = true; }
-    check(rejected, "dated future metadata cannot satisfy perpetual subscription");
+    auto unavailableFuture = planFor(DataSource::Bybit, L"USDT-FUTURES", L"BTCUSDT", {info});
+    check(unavailableFuture.missing == std::vector<std::size_t>{0} && unavailableFuture.subscriptions.empty(),
+          "dated future metadata cannot satisfy perpetual subscription");
+    const std::vector<Instrument> bybitInstruments{
+        {L"USDC-FUTURES", L"BTCUSDC", 2, DataSource::Bybit},
+        {L"USDC-FUTURES", L"ETHUSDC", 2, DataSource::Bybit}};
+    auto partialBybit = BuildStreamPlan(DataSource::Bybit, L"USDC-FUTURES", bybitInstruments, {info});
+    check(partialBybit.missing == std::vector<std::size_t>{1} &&
+          partialBybit.symbols.at("BTCPERP") == "BTCUSDC" &&
+          partialBybit.subscriptions[0].find("tickers.BTCPERP") != std::string::npos,
+          "Bybit subscribes available symbols and identifies each missing input");
+    const std::string recoveredBybit = R"({"retCode":0,"result":{"category":"linear","list":[
+      {"symbol":"BTCPERP","baseCoin":"BTC","quoteCoin":"USDC","status":"Trading","contractType":"LinearPerpetual"},
+      {"symbol":"ETHPERP","baseCoin":"ETH","quoteCoin":"USDC","status":"Trading","contractType":"LinearPerpetual"}]}})";
+    auto recovered = BuildStreamPlan(DataSource::Bybit, L"USDC-FUTURES", {bybitInstruments[1]}, {recoveredBybit});
+    check(recovered.missing.empty() && recovered.symbols.at("ETHPERP") == "ETHUSDC" &&
+          recovered.subscriptions[0].find("tickers.ETHPERP") != std::string::npos,
+          "Bybit missing symbol becomes subscribable when metadata recovers");
+    ApplyStreamMessage(partialBybit, R"({"topic":"tickers.BTCPERP","type":"snapshot","data":{"lastPrice":"300"}})", cache);
+    std::map<std::string, Ticker> recoveryCache;
+    ApplyStreamMessage(recovered, R"({"topic":"tickers.ETHPERP","type":"snapshot","data":{"lastPrice":"10"}})", recoveryCache);
+    check(cache.at("BTCUSDC").lastPrice == "300" && recoveryCache.at("ETHUSDC").lastPrice == "10",
+          "recovery subscription preserves healthy connection quotes");
 
     auto okx = planFor(DataSource::Okx, L"USDT-FUTURES", L"BTCUSDT");
     check(okx.port == 443 && okx.subscriptions[0].find("BTC-USDT-SWAP") != std::string::npos &&
@@ -47,6 +67,19 @@ int main()
           cache.at("BTCUSDT").indexPrice == "102" && std::stod(cache.at("BTCUSDT").price24hPcnt) == 0.25 &&
           std::stod(cache.at("BTCUSDT").dailyChangePcnt) == -0.2,
           "OKX price channels preserve both distinct changes from the ticker");
+
+    auto okxDot = planFor(DataSource::Okx, L"COIN-FUTURES", L"DOTUSD");
+    check(okxDot.subscriptions[0].find("\"channel\":\"tickers\",\"instId\":\"DOT-USD-SWAP\"") != std::string::npos &&
+          okxDot.subscriptions[0].find("\"channel\":\"mark-price\",\"instId\":\"DOT-USD-SWAP\"") != std::string::npos &&
+          okxDot.subscriptions[0].find("\"channel\":\"index-tickers\",\"instId\":\"DOT-USD\"") != std::string::npos,
+          "OKX coin futures derive DOT USD wire identifiers for all channels");
+    cache.clear();
+    ApplyStreamMessage(okxDot, R"({"arg":{"channel":"tickers","instId":"DOT-USD-SWAP"},"data":[{"last":"5"}]})", cache);
+    ApplyStreamMessage(okxDot, R"({"arg":{"channel":"mark-price","instId":"DOT-USD-SWAP"},"data":[{"markPx":"6"}]})", cache);
+    ApplyStreamMessage(okxDot, R"({"arg":{"channel":"index-tickers","instId":"DOT-USD"},"data":[{"idxPx":"7"}]})", cache);
+    check(cache.at("DOTUSD").lastPrice == "5" && cache.at("DOTUSD").markPrice == "6" &&
+          cache.at("DOTUSD").indexPrice == "7", "OKX DOT USD channels update the same quote");
+
 
     auto binance = planFor(DataSource::Binance, L"COIN-FUTURES", L"BTCUSD");
     check(binance.path == L"/market/ws" && binance.subscriptions[0].find("btcusd_perp@markPrice@1s") != std::string::npos,
@@ -97,17 +130,38 @@ int main()
     ApplyStreamMessage(mixedStocks, R"({"channel":"ticker","type":"snapshot","data":[{"symbol":"SNDKx/USD","last":757.3}]})", cache);
     check(cache.at("SNDK").lastPrice == "757.3" && cache.at("SNDK").price24hPcnt.empty(),
           "post_only stock still accepts last-trade snapshots without fabricated change");
-    for (const wchar_t* symbol : {L"OFF", L"MISS"})
-    {
-        rejected = false;
-        try { planFor(DataSource::Kraken, L"US-STOCK", symbol, {restrictedPairs}); } catch (...) { rejected = true; }
-        check(rejected, "offline and missing stock status remain excluded");
-    }
-    rejected = false;
-    try { planFor(DataSource::Kraken, L"SPOT", L"BTCUSD", {restrictedPairs}); } catch (...) { rejected = true; }
-    check(rejected, "stock status allowance does not change crypto spot filtering");
+    const std::vector<Instrument> krakenInstruments{
+        {L"US-STOCK", L"AAPL", 2, DataSource::Kraken}, {L"US-STOCK", L"OFF", 2, DataSource::Kraken},
+        {L"US-STOCK", L"MISS", 2, DataSource::Kraken}};
+    auto partialKraken = BuildStreamPlan(DataSource::Kraken, L"US-STOCK", krakenInstruments, {restrictedPairs});
+    check(partialKraken.missing == std::vector<std::size_t>({1, 2}) &&
+          partialKraken.symbols.at("AAPLx/USD") == "AAPL" &&
+          partialKraken.subscriptions[0].find("AAPLx/USD") != std::string::npos,
+          "Kraken subscribes available stock and reports each unavailable index");
+    const std::string recoveredPairs = R"({"error":[],"result":{
+      "OFFxUSD":{"wsname":"OFFx/USD","status":"online","aclass_base":"tokenized_asset"}}})";
+    auto recoveredKraken = BuildStreamPlan(DataSource::Kraken, L"US-STOCK",
+        {krakenInstruments[1], krakenInstruments[2]}, {recoveredPairs});
+    check(recoveredKraken.missing == std::vector<std::size_t>{1} &&
+          recoveredKraken.symbols.at("OFFx/USD") == "OFF" &&
+          recoveredKraken.subscriptions[0].find("OFFx/USD") != std::string::npos,
+          "Kraken recovered symbol subscribes while other missing symbols continue retrying");
+    auto missingSpot = planFor(DataSource::Kraken, L"SPOT", L"BTCUSD", {restrictedPairs});
+    check(missingSpot.missing == std::vector<std::size_t>{0} && missingSpot.subscriptions.empty(),
+          "stock status allowance does not change crypto spot filtering");
+    auto allMissing = BuildStreamPlan(DataSource::Kraken, L"US-STOCK",
+        {krakenInstruments[1], krakenInstruments[2]}, {restrictedPairs});
+    check(allMissing.missing == std::vector<std::size_t>({0, 1}) && allMissing.subscriptions.empty(),
+          "all unavailable symbols remain eligible for metadata retry");
     auto futures = planFor(DataSource::Kraken, L"USD-FUTURES", L"BTCUSD",
         {R"({"result":"success","instruments":[{"symbol":"PF_XBTUSD","base":"BTC","quote":"USD","tradeable":true,"suspended":false}]})"});
+    auto partialFutures = BuildStreamPlan(DataSource::Kraken, L"USD-FUTURES",
+        {{L"USD-FUTURES", L"ETHUSD", 2, DataSource::Kraken},
+         {L"USD-FUTURES", L"BTCUSD", 2, DataSource::Kraken}},
+        {R"({"result":"success","instruments":[{"symbol":"PF_XBTUSD","base":"BTC","quote":"USD","tradeable":true,"suspended":false}]})"});
+    check(partialFutures.missing == std::vector<std::size_t>{0} &&
+          partialFutures.symbols.at("PF_XBTUSD") == "BTCUSD",
+          "Kraken futures report missing first input without blocking later available symbols");
     check(futures.subscriptions[0].find("PF_XBTUSD") != std::string::npos, "Kraken Futures PF wire symbol");
     cache.clear();
     ApplyStreamMessage(futures, R"({"feed":"ticker","product_id":"PF_XBTUSD","last":100,"markPrice":101,"index":102,"change":-2})", cache);

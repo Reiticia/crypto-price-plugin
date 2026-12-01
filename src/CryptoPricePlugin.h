@@ -3,6 +3,7 @@
 #include "Config.h"
 #include "Json.h"
 #include "PluginInterface.h"
+#include "PublishedSnapshot.h"
 #include "StreamClient.h"
 
 #include <array>
@@ -22,11 +23,11 @@ class PriceItem final : public IPluginItem
 public:
     explicit PriceItem(std::size_t index = 0);
 
-    const wchar_t* GetItemName() const override { return name_.c_str(); }
+    const wchar_t* GetItemName() const override { return published_.Pin(0)->name.c_str(); }
     const wchar_t* GetItemId() const override { return id_.c_str(); }
-    const wchar_t* GetItemLableText() const override { return label_.c_str(); }
-    const wchar_t* GetItemValueText() const override { return value_.c_str(); }
-    const wchar_t* GetItemValueSampleText() const override { return sample_.c_str(); }
+    const wchar_t* GetItemLableText() const override { return published_.Pin(1)->label.c_str(); }
+    const wchar_t* GetItemValueText() const override { return published_.Pin(2)->value.c_str(); }
+    const wchar_t* GetItemValueSampleText() const override { return published_.Pin(3)->sample.c_str(); }
     bool IsCustomDraw() const override { return customDraw_; }
     int GetItemWidth() const override { return customDraw_ ? 180 : 0; }
     int GetItemWidthEx(void* hdc) const override;
@@ -34,6 +35,9 @@ public:
 
 private:
     friend class CryptoPricePlugin;
+    struct View { std::wstring name, label, value, sample; };
+    PublishedSnapshot<View, 4> published_;
+    void Publish();
     std::wstring name_;
     std::wstring id_;
     std::wstring label_;
@@ -77,7 +81,7 @@ private:
         std::vector<QuoteResult> quotes;
     };
 
-    CryptoPricePlugin();
+    explicit CryptoPricePlugin(StreamClient::Fetcher fetcher = {});
     CryptoPricePlugin(const CryptoPricePlugin&) = delete;
     CryptoPricePlugin& operator=(const CryptoPricePlugin&) = delete;
 
@@ -94,18 +98,18 @@ private:
     std::array<PriceItem, kMaxInstruments + 1> items_;
     Settings settings_;
     ConfigStore config_;
+    // Serializes settings, display updates and stream start/stop. Workers only lock pendingMutex_.
     mutable std::mutex settingsMutex_;
 
     std::mutex pendingMutex_;
     PendingResult pending_;
     bool hasPending_{};
 
-    std::mutex refreshMutex_;
     StreamClient streams_;
     bool streamStarted_{};
     std::atomic<bool> shuttingDown_{false};
     std::atomic<unsigned long long> generation_{1};
-    std::wstring tooltip_{L"Crypto 行情：等待数据"};
+    PublishedSnapshot<std::wstring, 1> publishedTooltip_;
     std::atomic<bool> drawingTaskbar_{false};
     std::atomic<unsigned long> labelTextColor_{};
     std::atomic<unsigned long> valueTextColor_{};
