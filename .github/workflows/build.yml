@@ -165,7 +165,7 @@ jobs:
           }
 
           $notes | Set-Content -LiteralPath release-notes.md -Encoding utf8
-          Write-Host "Release notes for $version:"
+          Write-Host "Release notes for ${version}:"
           $notes | ForEach-Object { Write-Host "  $_" }
 
       - name: Publish release
