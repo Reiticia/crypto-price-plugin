@@ -226,7 +226,7 @@ const wchar_t* CryptoPricePlugin::GetInfo(PluginInfoIndex index)
     case TMI_DESCRIPTION: return L"按标的选择 Bitget、OKX、Binance、Kraken、Bybit，监控现货、合约及美股行情";
     case TMI_AUTHOR: return L"Reiticia";
     case TMI_COPYRIGHT: return L"Copyright (C) 2026";
-    case TMI_VERSION: return L"2.2.0";
+    case TMI_VERSION: return L"2.3.0";
     case TMI_URL: return L"https://github.com/zhongyang219/TrafficMonitorPlugins";
     default: return L"";
     }
