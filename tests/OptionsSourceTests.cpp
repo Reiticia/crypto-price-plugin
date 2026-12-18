@@ -35,7 +35,9 @@ BOOL CALLBACK Inspect(HWND window, LPARAM)
         SendMessageW(GetDlgItem(window, 1008), BM_SETCHECK,
                      targetMode == cryptoprice::UpdateMode::HttpPolling ? BST_UNCHECKED : BST_CHECKED, 0);
         SetWindowTextW(GetDlgItem(window, 1007), targetMode == cryptoprice::UpdateMode::HttpPolling ? L"17" : L"invalid");
-        PostMessageW(window, WM_COMMAND, IDOK, 0);
+        SendMessageW(window, WM_COMMAND, IDOK, 0);
+        Check(!IsWindow(window), "saving existing instruments closes synchronously without a quote request");
+        if (IsWindow(window)) PostMessageW(window, WM_COMMAND, IDCANCEL, 0);
         return FALSE;
     }
     const HWND list = GetDlgItem(window, 1001), source = GetDlgItem(window, 1011);
@@ -119,10 +121,8 @@ int main()
           "cancellation preserves transport settings");
     Check(settings.changePeriod == ChangePeriod::Rolling24h && settings.showChange,
           "cancellation preserves change display and period");
-    // Empty lists validate locally; exercise accept and transport persistence
-    // without exchange connectivity or credentials.
     saveMode = true;
-    settings.instruments.clear();
+    settings.instruments.push_back({L"US-STOCK", L"NVDA", 2, DataSource::Kraken});
     targetMode = UpdateMode::HttpPolling;
     const UINT_PTR saveTimer = SetTimer(nullptr, 0, 50, Drive);
     if (!saveTimer) return 2;

@@ -455,6 +455,7 @@ void OptionsWindow::RemoveSelected()
         return;
     }
     draft_.instruments.erase(draft_.instruments.begin() + selected);
+    validatedPrices_.erase(validatedPrices_.begin() + selected);
     const int next = draft_.instruments.empty() ? -1
         : (std::min)(selected, static_cast<int>(draft_.instruments.size() - 1));
     RefreshList(next);
@@ -508,8 +509,29 @@ void OptionsWindow::BeginValidation(const Instrument* instrument, int selection,
         else
             pendingSettings_.instruments[static_cast<std::size_t>(selection)] = *instrument;
     }
-    Settings validationSettings = pendingSettings_;
-    if (instrument) validationSettings.instruments = {*instrument};
+    Settings validationSettings;
+    validationSettings.priceType = pendingSettings_.priceType;
+    if (instrument)
+        validationSettings.instruments = {*instrument};
+    else
+    {
+        auto& checks = validationSettings.instruments;
+        checks.clear();
+        for (std::size_t i = 0; i < draft_.instruments.size(); ++i)
+        {
+            const auto& item = draft_.instruments[i];
+            if (item.category != L"SPOT" && item.category != L"US-STOCK" &&
+                validatedPrices_[i] != pendingSettings_.priceType)
+                checks.push_back(item);
+        }
+        if (checks.empty())
+        {
+            draft_ = std::move(pendingSettings_);
+            accepted_ = true;
+            DestroyWindow(window_);
+            return;
+        }
+    }
     pendingSelection_ = selection;
     pendingAccept_ = accept;
     if (!SetTimer(window_, kValidationTimer, 100, nullptr))
@@ -565,6 +587,10 @@ void OptionsWindow::FinishValidation()
         DestroyWindow(window_);
         return;
     }
+    if (static_cast<std::size_t>(pendingSelection_) == validatedPrices_.size())
+        validatedPrices_.push_back(draft_.priceType);
+    else
+        validatedPrices_[pendingSelection_] = draft_.priceType;
     RefreshList(pendingSelection_);
     SetStatus(L"标的价格校验通过，列表已更新；点击“确定”后保存。");
 }

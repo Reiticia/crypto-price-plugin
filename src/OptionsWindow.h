@@ -6,6 +6,7 @@
 
 #include <future>
 #include <utility>
+#include <vector>
 
 namespace cryptoprice
 {
@@ -39,6 +40,7 @@ private:
     void SetStatus(const wchar_t* text);
 
     Settings draft_;
+    std::vector<PriceType> validatedPrices_ = std::vector<PriceType>(draft_.instruments.size(), draft_.priceType);
     HWND window_{};
     HWND list_{};
     HWND symbol_{};
