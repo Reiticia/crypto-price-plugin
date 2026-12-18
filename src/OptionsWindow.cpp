@@ -31,6 +31,8 @@ constexpr int kUpdate = 1010;
 constexpr int kDataSource = 1011;
 constexpr int kPrecision = 1012;
 constexpr int kChangePeriod = 1014;
+constexpr int kMoveUp = 1015;
+constexpr int kMoveDown = 1016;
 constexpr UINT_PTR kValidationTimer = 1;
 
 HWND AddControl(HWND parent, const wchar_t* className, const wchar_t* text,
@@ -176,7 +178,11 @@ LRESULT OptionsWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam)
         switch (LOWORD(wParam))
         {
         case kList:
-            if (HIWORD(wParam) == LBN_SELCHANGE) LoadSelection();
+            if (HIWORD(wParam) == LBN_SELCHANGE)
+            {
+                LoadSelection();
+                UpdateMoveButtons();
+            }
             return 0;
         case kCategory:
             if (HIWORD(wParam) == CBN_SELCHANGE)
@@ -198,6 +204,8 @@ LRESULT OptionsWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam)
         case kAdd: AddNew(); return 0;
         case kUpdate: UpdateSelected(); return 0;
         case kRemove: RemoveSelected(); return 0;
+        case kMoveUp: MoveSelected(-1); return 0;
+        case kMoveDown: MoveSelected(1); return 0;
         case IDOK: Accept(); return 0;
         case IDCANCEL: RequestClose(); return 0;
         default: break;
@@ -220,7 +228,11 @@ void OptionsWindow::CreateControls()
     AddControl(window_, L"BUTTON", L"标的独立设置（最多 16 个）", BS_GROUPBOX,
                18, 12, 624, 280, -1);
     list_ = AddControl(window_, L"LISTBOX", L"", WS_BORDER | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY,
-                       30, 36, 600, 134, kList);
+                       30, 36, 486, 134, kList);
+    AddControl(window_, L"BUTTON", L"上移", WS_TABSTOP | BS_PUSHBUTTON,
+               530, 36, 100, 27, kMoveUp);
+    AddControl(window_, L"BUTTON", L"下移", WS_TABSTOP | BS_PUSHBUTTON,
+               530, 68, 100, 27, kMoveDown);
 
     AddControl(window_, L"STATIC", L"交易对", 0, 30, 194, 52, 20, -1);
     symbol_ = AddControl(window_, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL,
@@ -298,7 +310,26 @@ void OptionsWindow::CreateControls()
     RefreshList(draft_.instruments.empty() ? -1 : 0);
 }
 
-void OptionsWindow::RefreshList(int selection)
+void OptionsWindow::MoveSelected(int offset)
+{
+    const int index = SelectedIndex();
+    const int next = index + offset;
+    if (index < 0 || next < 0 || next >= static_cast<int>(draft_.instruments.size())) return;
+    std::swap(draft_.instruments[index], draft_.instruments[next]);
+    std::swap(validatedPrices_[index], validatedPrices_[next]);
+    RefreshList(next, false);
+    SetStatus(L"已调整顺序，点击“确定”后生效。");
+}
+
+void OptionsWindow::UpdateMoveButtons()
+{
+    const int index = SelectedIndex();
+    EnableWindow(GetDlgItem(window_, kMoveUp), index > 0);
+    EnableWindow(GetDlgItem(window_, kMoveDown),
+                 index >= 0 && index + 1 < static_cast<int>(draft_.instruments.size()));
+}
+
+void OptionsWindow::RefreshList(int selection, bool reloadEditor)
 {
     SendMessageW(list_, LB_RESETCONTENT, 0, 0);
     for (const Instrument& instrument : draft_.instruments)
@@ -310,8 +341,9 @@ void OptionsWindow::RefreshList(int selection)
     if (selection >= 0 && selection < static_cast<int>(draft_.instruments.size()))
     {
         SendMessageW(list_, LB_SETCURSEL, selection, 0);
-        LoadSelection();
+        if (reloadEditor) LoadSelection();
     }
+    UpdateMoveButtons();
 }
 
 int OptionsWindow::SelectedIndex() const
@@ -597,10 +629,11 @@ void OptionsWindow::FinishValidation()
 
 void OptionsWindow::SetValidationBusy(bool busy)
 {
-    for (int id : {kList, kSymbol, kCategory, kAdd, kRemove, kPriceType,
+    for (int id : {kList, kSymbol, kCategory, kAdd, kRemove, kMoveUp, kMoveDown, kPriceType,
                    kShowChange, kUpdate, kDataSource, kPrecision, kUpdateMode, kRefresh, IDOK})
         EnableWindow(GetDlgItem(window_, id), !busy);
     if (!busy) UpdateModeControls();
+    if (!busy) UpdateMoveButtons();
     if (!busy && SendMessageW(category_, CB_GETCURSEL, 0, 0) == 4)
         EnableWindow(dataSource_, FALSE);
 }

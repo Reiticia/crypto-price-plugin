@@ -27,6 +27,10 @@ BOOL CALLBACK Inspect(HWND window, LPARAM)
     {
         if (submitted) return FALSE;
         submitted = true;
+        Check(!IsWindowEnabled(GetDlgItem(window, 1015)), "first row cannot move up");
+        SendDlgItemMessageW(window, 1016, BM_CLICK, 0, 0);
+        Check(SendDlgItemMessageW(window, 1001, LB_GETCURSEL, 0, 0) == 1,
+              "selection follows instrument down");
         const HWND mode = GetDlgItem(window, 1013);
         SendMessageW(mode, CB_SETCURSEL, targetMode == cryptoprice::UpdateMode::HttpPolling ? 1 : 0, 0);
         SendMessageW(window, WM_COMMAND, MAKEWPARAM(1013, CBN_SELCHANGE), reinterpret_cast<LPARAM>(mode));
@@ -94,6 +98,8 @@ BOOL CALLBACK Inspect(HWND window, LPARAM)
     SendMessageW(mode, CB_SETCURSEL, 0, 0);
     SendMessageW(window, WM_COMMAND, MAKEWPARAM(1013, CBN_SELCHANGE), reinterpret_cast<LPARAM>(mode));
     Check(!IsWindowEnabled(interval), "switching back to WebSocket disables interval");
+    SendDlgItemMessageW(window, 1015, BM_CLICK, 0, 0);
+    Check(SendMessageW(list, LB_GETCURSEL, 0, 0) == 0, "selection follows instrument up");
     PostMessageW(window, WM_COMMAND, IDCANCEL, 0);
     return FALSE;
 }
@@ -127,6 +133,8 @@ int main()
     const UINT_PTR saveTimer = SetTimer(nullptr, 0, 50, Drive);
     if (!saveTimer) return 2;
     Check(OptionsWindow::Show(nullptr, settings), "accept HTTP transport settings");
+    Check(settings.instruments[0] == before[1] && settings.instruments[1] == before[0],
+          "saved order keeps instrument settings together");
     Check(settings.updateMode == UpdateMode::HttpPolling && settings.refreshSeconds == 17,
           "accepted HTTP mode preserves polling interval");
     Check(settings.changePeriod == ChangePeriod::Today && !settings.showChange,
